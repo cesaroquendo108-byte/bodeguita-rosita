@@ -2,14 +2,17 @@ import { useArocha } from '../context/ArochaContext';
 
 export const NAV_ITEMS = [
   { id: 'dashboard', label: 'Tablero', ico: '📊' },
+  { id: 'census', label: 'Censo', ico: '🧑‍🤝‍🧑' },
   { id: 'wallet', label: 'Billetera', ico: '💰' },
-  { id: 'requirements', label: 'Requerimientos', ico: '📋' },
+  { id: 'requirements', label: 'Requerim.', ico: '📋' },
   { id: 'inventory', label: 'Inventario', ico: '📦' },
   { id: 'planner', label: 'Alimentos', ico: '🍽️' },
+  { id: 'activities', label: 'Recreación', ico: '🎨' },
 ];
 
 export default function Sidebar() {
-  const { view, navigate, user, logout } = useArocha();
+  const { view, navigate, user, logout, role } = useArocha();
+  const roleLabel = { owner: '👑 Dueña', editor: '✏️ Editor', guest: '👁 Invitado' }[role];
 
   return (
     <>
@@ -28,7 +31,7 @@ export default function Sidebar() {
               className={`side-link ${view === item.id ? 'active' : ''}`}
               onClick={() => navigate(item.id)}
             >
-              <span className="ico">{item.ico}</span> {item.label}
+              <span className="ico">{item.ico}</span> {item.id === 'requirements' ? 'Requerimientos' : item.label}
             </button>
           ))}
         </nav>
@@ -39,7 +42,7 @@ export default function Sidebar() {
             </span>
             <div className="who">
               <b>{user?.displayName || 'Usuario'}</b>
-              <span>{user?.email}</span>
+              <span>{roleLabel}</span>
             </div>
           </div>
           <button className="btn-logout" onClick={logout}>Cerrar sesión</button>

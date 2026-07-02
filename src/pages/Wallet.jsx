@@ -5,7 +5,7 @@ import { WALLET_CATEGORIES } from '../data/mockData';
 const EMPTY = { concept: '', amount: '', type: 'Ingreso', currency: 'USD', category: WALLET_CATEGORIES[0] };
 
 export default function Wallet() {
-  const { wallet, transactions, addTransaction, deleteTransaction } = useArocha();
+  const { wallet, treasury, transactions, addTransaction, deleteTransaction, canWallet } = useArocha();
   const [form, setForm] = useState(EMPTY);
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
@@ -31,8 +31,8 @@ export default function Wallet() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">💰 Billetera Logística</h1>
-          <p className="page-sub">Caja chica del refugio: donativos, subvenciones y gastos operativos.</p>
+          <h1 className="page-title">💰 Billetera Logística y Tesorería</h1>
+          <p className="page-sub">Caja del refugio, valor del inventario y déficit de donación.</p>
         </div>
       </div>
 
@@ -54,43 +54,74 @@ export default function Wallet() {
         </div>
       </div>
 
-      <div className="panel">
-        <h3 className="panel-title">➕ Registrar movimiento</h3>
-        {error && <div className="badge critico" style={{ display: 'inline-block', marginBottom: 10, textTransform: 'none', letterSpacing: 0, padding: 8 }}>{error}</div>}
-        <form onSubmit={submit}>
-          <div className="form-row">
-            <div className="field" style={{ gridColumn: 'span 2' }}>
-              <label>Concepto</label>
-              <input value={form.concept} onChange={(e) => setForm({ ...form, concept: e.target.value })} placeholder="Ej: Compra de gas doméstico" />
-            </div>
-            <div className="field">
-              <label>Monto</label>
-              <input type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0.00" />
-            </div>
-            <div className="field">
-              <label>Tipo</label>
-              <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
-                <option>Ingreso</option>
-                <option>Egreso</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>Moneda</label>
-              <select value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>
-                <option>USD</option>
-                <option>Bs</option>
-              </select>
-            </div>
-            <div className="field">
-              <label>Categoría</label>
-              <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
-                {WALLET_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
-              </select>
-            </div>
+      {/* Tesoreria e insumos */}
+      <div className="wallet-summary">
+        <div className="wallet-box">
+          <div className="lbl">📦 Valor del inventario actual</div>
+          <div className="val" style={{ color: 'var(--info)' }}>${fmt(treasury.inventoryValue)}</div>
+          <div className="bs">stock físico × costo unitario</div>
+        </div>
+        <div className="wallet-box">
+          <div className="lbl">🛒 Costo de insumos faltantes</div>
+          <div className="val" style={{ color: 'var(--medium)' }}>${fmt(treasury.deficitCost)}</div>
+          <div className="bs">para llegar a la meta de cada insumo</div>
+        </div>
+        <div className="wallet-box" style={{ borderColor: treasury.donationGap > 0 ? 'var(--critical-border)' : 'var(--low-border)' }}>
+          <div className="lbl">🎯 Déficit de donación</div>
+          <div className="val" style={{ color: treasury.donationGap > 0 ? 'var(--expense)' : 'var(--income)' }}>
+            {treasury.donationGap > 0 ? `$${fmt(treasury.donationGap)}` : '✓ Cubierto'}
           </div>
-          <button type="submit" className="btn-primary">Guardar movimiento</button>
-        </form>
+          <div className="bs">
+            {treasury.donationGap > 0
+              ? 'capital adicional necesario para cubrir la brecha'
+              : 'el saldo actual alcanza para comprar los faltantes'}
+          </div>
+        </div>
       </div>
+
+      {canWallet ? (
+        <div className="panel">
+          <h3 className="panel-title">➕ Registrar movimiento</h3>
+          {error && <div className="badge critico" style={{ display: 'inline-block', marginBottom: 10, textTransform: 'none', letterSpacing: 0, padding: 8 }}>{error}</div>}
+          <form onSubmit={submit}>
+            <div className="form-row">
+              <div className="field" style={{ gridColumn: 'span 2' }}>
+                <label>Concepto</label>
+                <input value={form.concept} onChange={(e) => setForm({ ...form, concept: e.target.value })} placeholder="Ej: Donación de la iglesia / Compra de cloro" />
+              </div>
+              <div className="field">
+                <label>Monto</label>
+                <input type="number" min="0" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} placeholder="0.00" />
+              </div>
+              <div className="field">
+                <label>Tipo</label>
+                <select value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value })}>
+                  <option>Ingreso</option>
+                  <option>Egreso</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>Moneda</label>
+                <select value={form.currency} onChange={(e) => setForm({ ...form, currency: e.target.value })}>
+                  <option>USD</option>
+                  <option>Bs</option>
+                </select>
+              </div>
+              <div className="field">
+                <label>Categoría</label>
+                <select value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })}>
+                  {WALLET_CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+                </select>
+              </div>
+            </div>
+            <button type="submit" className="btn-primary">Guardar movimiento</button>
+          </form>
+        </div>
+      ) : (
+        <div className="panel">
+          <p className="empty-state">🔒 Solo la Dueña del refugio puede registrar o modificar movimientos de la billetera.</p>
+        </div>
+      )}
 
       <div className="panel">
         <h3 className="panel-title">🧾 Bitácora de movimientos</h3>
@@ -98,7 +129,7 @@ export default function Wallet() {
         <div className="table-wrap">
           <table className="data">
             <thead>
-              <tr><th>Fecha</th><th>Concepto</th><th>Categoría</th><th>Tipo</th><th>Monto</th><th /></tr>
+              <tr><th>Fecha</th><th>Concepto</th><th>Categoría</th><th>Tipo</th><th>Monto</th>{canWallet && <th />}</tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
@@ -112,12 +143,14 @@ export default function Wallet() {
                   <td className={`amount ${t.type === 'Ingreso' ? 'in' : 'out'}`}>
                     {t.type === 'Ingreso' ? '+' : '−'}{t.currency === 'USD' ? '$' : 'Bs. '}{fmt(t.amount)}
                   </td>
-                  <td>
-                    <button
-                      className="btn-sm btn-delete"
-                      onClick={() => { if (window.confirm(`¿Eliminar "${t.concept}"?`)) deleteTransaction(t.id); }}
-                    >🗑️</button>
-                  </td>
+                  {canWallet && (
+                    <td>
+                      <button
+                        className="btn-sm btn-delete"
+                        onClick={() => { if (window.confirm(`¿Eliminar "${t.concept}"?`)) deleteTransaction(t.id); }}
+                      >🗑️</button>
+                    </td>
+                  )}
                 </tr>
               ))}
             </tbody>

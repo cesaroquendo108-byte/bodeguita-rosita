@@ -9,7 +9,7 @@ const badgeClass = (s) => ({
 }[s] || 'medio');
 
 export default function Requirements() {
-  const { requirements, addRequirement, updateRequirement, deleteRequirement } = useArocha();
+  const { requirements, addRequirement, updateRequirement, deleteRequirement, can, canDelete } = useArocha();
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -44,12 +44,12 @@ export default function Requirements() {
           <h1 className="page-title">📋 Requerimientos Logísticos</h1>
           <p className="page-sub">Insumos pendientes de compra o donación · Municipio Sucre.</p>
         </div>
-        <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
+        {can('add') && <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
           {showForm ? '✕ Cerrar' : '+ Nuevo requerimiento'}
-        </button>
+        </button>}
       </div>
 
-      {showForm && (
+      {showForm && can('add') && (
         <div className="panel">
           <h3 className="panel-title">{editing ? '✏️ Editar requerimiento' : '➕ Nuevo requerimiento'}</h3>
           <form onSubmit={submit}>
@@ -129,13 +129,14 @@ export default function Requirements() {
                       style={{ background: 'var(--card-2)', color: 'var(--text-1)', border: '1px solid var(--border-strong)', cursor: 'pointer' }}
                       value={r.status}
                       onChange={(e) => updateRequirement(r.id, { status: e.target.value })}
+                      disabled={!can('edit')}
                     >
                       {REQ_STATUSES.map((s) => <option key={s}>{s}</option>)}
                     </select>
                   </td>
                   <td style={{ whiteSpace: 'nowrap' }}>
-                    <button className="btn-sm btn-edit" onClick={() => startEdit(r)}>✏️</button>{' '}
-                    <button className="btn-sm btn-delete" onClick={() => { if (window.confirm(`¿Eliminar "${r.item}"?`)) deleteRequirement(r.id); }}>🗑️</button>
+                    {can('edit') && <button className="btn-sm btn-edit" onClick={() => startEdit(r)}>✏️</button>}{' '}
+                    {canDelete && <button className="btn-sm btn-delete" onClick={() => { if (window.confirm(`¿Eliminar "${r.item}"?`)) deleteRequirement(r.id); }}>🗑️</button>}
                   </td>
                 </tr>
               ))}

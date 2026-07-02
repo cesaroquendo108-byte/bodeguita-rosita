@@ -2,10 +2,10 @@ import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { CATEGORIES, UNITS, PARISHES } from '../data/mockData';
 
-const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, parish: PARISHES[0] };
+const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, parish: PARISHES[0] };
 
 export default function Inventory() {
-  const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem } = useArocha();
+  const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete } = useArocha();
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -19,14 +19,19 @@ export default function Inventory() {
   const submit = (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
-    if (editing) updateInventoryItem(editing, { ...form, stock: Number(form.stock) || 0, goal: Number(form.goal) || 0 });
-    else addInventoryItem(form);
+    const clean = {
+      ...form,
+      stock: Number(form.stock) || 0, goal: Number(form.goal) || 0,
+      unitCost: Number(form.unitCost) || 0, gramsPerUnit: Number(form.gramsPerUnit) || 0,
+    };
+    if (editing) updateInventoryItem(editing, clean);
+    else addInventoryItem(clean);
     setForm(EMPTY); setEditing(null); setShowForm(false);
   };
 
   const startEdit = (i) => {
     setEditing(i.id);
-    setForm({ name: i.name, category: i.category, unit: i.unit, stock: i.stock, goal: i.goal, parish: i.parish });
+    setForm({ name: i.name, category: i.category, unit: i.unit, stock: i.stock, goal: i.goal, unitCost: i.unitCost || 0, gramsPerUnit: i.gramsPerUnit || 0, parish: i.parish });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -38,27 +43,33 @@ export default function Inventory() {
     if (pct < 0.6) return 'stock-warn';
     return 'stock-ok';
   };
+  const fmt = (n) => Number(n).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   return (
     <>
       <div className="page-head">
         <div>
           <h1 className="page-title">📦 Inventario de Stock Físico</h1>
-          <p className="page-sub">Existencias reales del almacén del Refugio Arocha.</p>
+          <p className="page-sub">
+            Valor actual del almacén: <b style={{ color: 'var(--info)' }}>${fmt(treasury.inventoryValue)}</b> ·
+            costo de faltantes: <b style={{ color: 'var(--medium)' }}>${fmt(treasury.deficitCost)}</b>
+          </p>
         </div>
-        <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
-          {showForm ? '✕ Cerrar' : '+ Nuevo insumo'}
-        </button>
+        {can('add') && (
+          <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
+            {showForm ? '✕ Cerrar' : '+ Nuevo insumo'}
+          </button>
+        )}
       </div>
 
-      {showForm && (
+      {showForm && can('add') && (
         <div className="panel">
           <h3 className="panel-title">{editing ? '✏️ Editar insumo' : '➕ Nuevo insumo'}</h3>
           <form onSubmit={submit}>
             <div className="form-row">
               <div className="field" style={{ gridColumn: 'span 2' }}>
                 <label>Nombre del insumo</label>
-                <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Ej: Harina de maíz 1kg" autoFocus />
+                <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Ej: Crema dental" autoFocus />
               </div>
               <div className="field">
                 <label>Categoría</label>
@@ -79,6 +90,14 @@ export default function Inventory() {
               <div className="field">
                 <label>Stock ideal (meta)</label>
                 <input type="number" min="0" value={form.goal} onChange={(e) => setForm({ ...form, goal: e.target.value })} />
+              </div>
+              <div className="field">
+                <label>Costo por unidad (USD)</label>
+                <input type="number" min="0" step="0.01" value={form.unitCost} onChange={(e) => setForm({ ...form, unitCost: e.target.value })} />
+              </div>
+              <div className="field">
+                <label>Gramos por unidad (si es comida)</label>
+                <input type="number" min="0" value={form.gramsPerUnit} onChange={(e) => setForm({ ...form, gramsPerUnit: e.target.value })} placeholder="0 si no aplica" />
               </div>
               <div className="field">
                 <label>Parroquia</label>
@@ -104,7 +123,7 @@ export default function Inventory() {
         <div className="table-wrap">
           <table className="data">
             <thead>
-              <tr><th>Insumo</th><th>Categoría</th><th>Parroquia</th><th>Stock / Meta</th><th>Nivel</th><th /></tr>
+              <tr><th>Insumo</th><th>Categoría</th><th>Stock / Meta</th><th>Costo und.</th><th>Nivel</th><th /></tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
@@ -116,17 +135,17 @@ export default function Inventory() {
                   <tr key={i.id}>
                     <td style={{ fontWeight: 600 }}>{catIcon(i.category)} {i.name}</td>
                     <td>{i.category}</td>
-                    <td>{i.parish}</td>
                     <td>
                       <b>{i.stock}</b> <span style={{ color: 'var(--text-3)' }}>/ {i.goal} {i.unit}</span>
                       {danger && <div className="stock-alert">⚠ Desabastecimiento</div>}
                     </td>
+                    <td>${fmt(i.unitCost || 0)}</td>
                     <td>
                       <div className={`stock-bar ${levelClass(i)}`}><div style={{ width: `${pct}%` }} /></div>
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      <button className="btn-sm btn-edit" onClick={() => startEdit(i)}>✏️</button>{' '}
-                      <button className="btn-sm btn-delete" onClick={() => { if (window.confirm(`¿Eliminar "${i.name}"?`)) deleteInventoryItem(i.id); }}>🗑️</button>
+                      {can('edit') && <button className="btn-sm btn-edit" onClick={() => startEdit(i)}>✏️</button>}{' '}
+                      {canDelete && <button className="btn-sm btn-delete" onClick={() => { if (window.confirm(`¿Eliminar "${i.name}"?`)) deleteInventoryItem(i.id); }}>🗑️</button>}
                     </td>
                   </tr>
                 );

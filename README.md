@@ -1,6 +1,6 @@
-# Proyecto Arocha: Sistema de Gestión Logística, Inventario y Billetera para Refugios
+# Proyecto Arocha: Sistema de Control Logístico, Censo e Inventario para Refugios
 
-Este es el espacio de trabajo preparado para el desarrollo de **Arocha**, un sistema privado de control de logística, inventario físico y finanzas diseñado para que tu mamá gestione y mida los insumos (alimentos, bebidas, medicinas, etc.) de su refugio en tiempo real.
+Este es el espacio de trabajo preparado para el desarrollo de **Arocha**, un sistema privado de control de logística, inventario físico, finanzas y censo de damnificados diseñado para que tu mamá gestione y mida los insumos (alimentos, bebidas, medicinas, etc.) de su refugio en tiempo real.
 
 El repositorio de Git ya ha sido inicializado localmente en este directorio.
 
@@ -10,14 +10,15 @@ El repositorio de Git ya ha sido inicializado localmente en este directorio.
 El diseño del sistema está adaptado a la paleta de colores de **Finve**:
 - **Naranja Primario**: `#fb9e1d` (Naranja financiero vibrante)
 - **Fondo Oscuro Premium**: `#090c10` (Body) / `#131720` (Tarjetas)
-- **Localización**: Centrado exclusivamente en el **Municipio Sucre** y sus parroquias (*Petare, Leoncio Martínez, La Dolorita, Caucagüita, Filas de Mariche*), sin componentes de mapas.
-- **Inicio de sesión**: Firebase Auth con inicio de sesión de Google.
-- **Gráficos e Indicadores (Backoffice)**: Visualización en tiempo real del inventario y la billetera.
+- **Localización**: Centrado exclusivamente en el **Municipio Sucre** y sus parroquias, sin componentes de mapas.
+- **Inicio de sesión**: Firebase Auth con inicio de sesión de Google y soporte de roles (Owner / Editor / Guest).
 - **Módulos Principales**:
-  - **Billetera (Wallet)**: Control de gastos e ingresos en USD/Bs con historial de caja chica.
+  - **Censo de Damnificados**: Base de datos de personas con registro de edad, sexo, C.I., afectaciones médicas y recetas específicas.
+  - **Billetera (Wallet)**: Control de gastos e ingresos en USD/Bs con cálculo automático de déficit de donación necesario para adquirir el inventario restante.
   - **Requerimientos**: Planificación de compras por urgencia (Crítico, Alto, Medio, Bajo).
-  - **Inventario Físico**: Existencias agrupadas por 9 categorías (alimentos, bebidas, medicinas, etc.).
-  - **Planificador de Alimentos**: Calendario de menú semanal con verificación automática contra stock físico para detectar desabastecimientos de ingredientes.
+  - **Inventario Físico (9 Categorías)**: Existencias de insumos críticos como bolsas negras, cloro, pañales, colchonetas, comida no perecedera (enlatados), agua en botellones, medicinas y nebulizadores.
+  - **Planificador de Alimentos con Recetas**: Calendario semanal integrado con recetas de contingencia preconfiguradas. Calcula automáticamente la demanda semanal multiplicando las porciones de receta por la población total del censo y verifica el stock disponible.
+  - **Sección Infantil**: Cronograma de actividades de recreación (dibujo, lectura, juegos) y control de materiales.
 
 ---
 
@@ -25,7 +26,7 @@ El diseño del sistema está adaptado a la paleta de colores de **Finve**:
 
 - `referencias_sistema/`
   - `media__*.png`: Las capturas de pantalla de la interfaz original.
-  - `PROMPT_INSTRUCCIONES.md`: El prompt técnico de desarrollo detallado para alimentar a la otra IA, que incluye las especificaciones de Firebase, la Billetera, el Planificador de Alimentos y la localización enfocada a Municipio Sucre.
+  - `PROMPT_INSTRUCCIONES.md`: El prompt técnico de desarrollo detallado para alimentar a la otra IA, que incluye las especificaciones del Censo, las porciones del Planificador de Alimentos, los Roles de Firebase y la metodología de trabajo colaborativo.
 
 ---
 

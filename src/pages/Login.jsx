@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useArocha } from '../context/ArochaContext';
+import { ROLES } from '../data/mockData';
 
 const GoogleIcon = () => (
   <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
@@ -41,17 +42,28 @@ export default function Login() {
           </button>
         ) : (
           <>
-            <button className="btn-google" onClick={() => setError('Firebase aún no está configurado. Usa el acceso demo o agrega las credenciales VITE_FIREBASE_* .')}>
+            <button className="btn-google" onClick={() => setError('Firebase aún no está configurado. Usa un acceso demo o agrega las credenciales VITE_FIREBASE_* .')}>
               <GoogleIcon /> Iniciar Sesión con Google
             </button>
-            <button className="btn-ghost btn-demo" onClick={loginDemo}>
-              Entrar en modo demo →
-            </button>
+            <div style={{ marginTop: 16, textAlign: 'left' }}>
+              <p style={{ color: 'var(--text-3)', fontSize: '0.74rem', marginBottom: 8, textAlign: 'center' }}>— accesos demo por rol —</p>
+              {Object.entries(ROLES).map(([key, r]) => (
+                <button
+                  key={key}
+                  className="btn-ghost"
+                  style={{ display: 'block', width: '100%', marginBottom: 8, textAlign: 'left' }}
+                  onClick={() => loginDemo(key)}
+                >
+                  <b>{key === 'owner' ? '👑' : key === 'editor' ? '✏️' : '👁'} {r.label}</b>
+                  <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-3)', marginTop: 2 }}>{r.desc}</span>
+                </button>
+              ))}
+            </div>
           </>
         )}
 
         <p className="login-note">
-          Refugio Arocha · Municipio Sucre, Miranda<br />
+          Refugio Arocha · Colegio del Municipio Sucre, Miranda<br />
           Acceso restringido al personal autorizado.
         </p>
       </div>
