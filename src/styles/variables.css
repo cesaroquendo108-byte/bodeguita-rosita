@@ -1,0 +1,62 @@
+/* ============================================================
+   AYUDA EN CAMINO — Design tokens
+   Paleta base: identidad cromatica Finve (solo colores, sin marca)
+   ============================================================ */
+:root {
+  /* Fondos (negros Finve) */
+  --bg: #05070b;            /* fondo global */
+  --bg-alt: #080b12;        /* fondo alternativo / secciones */
+  --card: #0b111a;          /* tarjetas y modales */
+  --card-2: #111827;        /* contenedores secundarios / superficies */
+  --border: #1c2433;        /* bordes sutiles */
+  --border-strong: #2a3447;
+
+  /* Acentos (Finve) */
+  --accent: #ff9f1c;        /* naranja Finve: CTA principal */
+  --accent-gold: #ffc247;   /* dorado premium: resaltes */
+  --accent-ink: #05070b;    /* texto sobre naranja/dorado */
+
+  /* Texto */
+  --text-1: #ffffff;
+  --text-2: #aeb6c2;
+  --text-3: #6b7280;
+
+  /* Urgencias (semanticas, tonos Finve) */
+  --critical: #ff4d4d;
+  --critical-bg: rgba(255, 77, 77, 0.12);
+  --critical-border: rgba(255, 77, 77, 0.35);
+  --high: #ff9f1c;
+  --high-bg: rgba(255, 159, 28, 0.12);
+  --high-border: rgba(255, 159, 28, 0.35);
+  --medium: #ffc247;
+  --medium-bg: rgba(255, 194, 71, 0.12);
+  --medium-border: rgba(255, 194, 71, 0.35);
+  --low: #00c49a;
+  --low-bg: rgba(0, 196, 154, 0.12);
+  --low-border: rgba(0, 196, 154, 0.35);
+
+  /* Tipos de organizacion */
+  --type-affected: #ff4d4d;
+  --type-medical: #38bdf8;
+  --type-shelter: #b18cff;
+  --type-volunteers: #ff9f1c;
+
+  /* Progreso */
+  --progress-received: #00c49a;
+  --progress-transit: #ffc247;
+  --progress-rest: #1c2433;
+
+  /* Glass */
+  --glass-bg: rgba(11, 17, 26, 0.85);
+  --glass-blur: blur(12px);
+
+  /* Layout */
+  --radius: 14px;
+  --radius-sm: 9px;
+  --radius-pill: 999px;
+  --shadow: 0 10px 34px rgba(0, 0, 0, 0.45);
+  --nav-h: 62px;
+
+  font-family: 'Outfit', system-ui, sans-serif;
+  color-scheme: dark;
+}
