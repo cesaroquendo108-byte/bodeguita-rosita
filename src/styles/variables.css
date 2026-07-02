@@ -1,53 +1,48 @@
 /* ============================================================
-   AYUDA EN CAMINO — Design tokens
-   Paleta base: identidad cromatica Finve (solo colores, sin marca)
+   AROCHA — Design tokens (FINVE style)
    ============================================================ */
 :root {
-  /* Fondos (negros Finve) */
-  --bg: #05070b;            /* fondo global */
-  --bg-alt: #080b12;        /* fondo alternativo / secciones */
-  --card: #0b111a;          /* tarjetas y modales */
-  --card-2: #111827;        /* contenedores secundarios / superficies */
-  --border: #1c2433;        /* bordes sutiles */
-  --border-strong: #2a3447;
+  /* Marca (paleta Finve app) */
+  --accent: #fb9e1d;        /* naranja financiero vibrante */
+  --accent-light: #ffb229;  /* hover / foco */
+  --accent-dark: #fb8c12;   /* activos / realce */
+  --accent-ink: #090c10;    /* texto sobre naranja */
 
-  /* Acentos (Finve) */
-  --accent: #ff9f1c;        /* naranja Finve: CTA principal */
-  --accent-gold: #ffc247;   /* dorado premium: resaltes */
-  --accent-ink: #05070b;    /* texto sobre naranja/dorado */
+  /* Fondos */
+  --bg: #090c10;            /* global */
+  --card: #131720;          /* tarjetas y bloques */
+  --card-2: #1a202c;        /* superficies secundarias */
+  --border: #1a202c;
+  --border-strong: #27303f;
 
   /* Texto */
   --text-1: #ffffff;
   --text-2: #aeb6c2;
   --text-3: #6b7280;
 
-  /* Urgencias (semanticas, tonos Finve) */
+  /* Estados / urgencias */
   --critical: #ff4d4d;
   --critical-bg: rgba(255, 77, 77, 0.12);
   --critical-border: rgba(255, 77, 77, 0.35);
-  --high: #ff9f1c;
-  --high-bg: rgba(255, 159, 28, 0.12);
-  --high-border: rgba(255, 159, 28, 0.35);
+  --high: #fb9e1d;
+  --high-bg: rgba(251, 158, 29, 0.12);
+  --high-border: rgba(251, 158, 29, 0.35);
   --medium: #ffc247;
   --medium-bg: rgba(255, 194, 71, 0.12);
   --medium-border: rgba(255, 194, 71, 0.35);
   --low: #00c49a;
   --low-bg: rgba(0, 196, 154, 0.12);
   --low-border: rgba(0, 196, 154, 0.35);
+  --info: #38bdf8;
+  --info-bg: rgba(56, 189, 248, 0.12);
+  --info-border: rgba(56, 189, 248, 0.35);
 
-  /* Tipos de organizacion */
-  --type-affected: #ff4d4d;
-  --type-medical: #38bdf8;
-  --type-shelter: #b18cff;
-  --type-volunteers: #ff9f1c;
-
-  /* Progreso */
-  --progress-received: #00c49a;
-  --progress-transit: #ffc247;
-  --progress-rest: #1c2433;
+  /* Finanzas */
+  --income: #00c49a;
+  --expense: #ff4d4d;
 
   /* Glass */
-  --glass-bg: rgba(11, 17, 26, 0.85);
+  --glass-bg: rgba(19, 23, 32, 0.85);
   --glass-blur: blur(12px);
 
   /* Layout */
@@ -55,7 +50,7 @@
   --radius-sm: 9px;
   --radius-pill: 999px;
   --shadow: 0 10px 34px rgba(0, 0, 0, 0.45);
-  --nav-h: 62px;
+  --sidebar-w: 228px;
 
   font-family: 'Outfit', system-ui, sans-serif;
   color-scheme: dark;

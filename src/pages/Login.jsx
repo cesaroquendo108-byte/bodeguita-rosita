@@ -1,125 +1,59 @@
 import { useState } from 'react';
-import { useApp } from '../context/AppContext';
-import { STATES, ORG_TYPES } from '../data/mockData';
+import { useArocha } from '../context/ArochaContext';
+
+const GoogleIcon = () => (
+  <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
+    <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3c-1.6 4.7-6.1 8-11.3 8-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.9 1.2 8 3l5.7-5.7C34 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/>
+    <path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.9 1.2 8 3l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
+    <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
+    <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C41 35.4 44 30.2 44 24c0-1.3-.1-2.6-.4-3.9z"/>
+  </svg>
+);
 
 export default function Login() {
-  const { login, navigate, registerOrganization } = useApp();
-  const [tab, setTab] = useState('login');
-  const [showPass, setShowPass] = useState(false);
-  const [form, setForm] = useState({ email: '', password: '' });
+  const { loginGoogle, loginDemo, firebaseReady } = useArocha();
   const [error, setError] = useState('');
-  const [reg, setReg] = useState({ name: '', type: ORG_TYPES[0], state: STATES[0], city: '', address: '', contactName: '', contactPhone: '' });
-  const [regOk, setRegOk] = useState(false);
+  const [busy, setBusy] = useState(false);
 
-  const submitLogin = (e) => {
-    e.preventDefault();
-    const res = login(form.email, form.password);
-    if (res.ok) navigate('admin');
-    else setError(res.error);
-  };
-
-  const submitRegister = (e) => {
-    e.preventDefault();
-    if (!reg.name.trim() || !reg.contactName.trim() || !reg.contactPhone.trim()) {
-      setError('Completa al menos: nombre de la organización, contacto y teléfono.');
-      return;
+  const handleGoogle = async () => {
+    setBusy(true); setError('');
+    try {
+      await loginGoogle();
+    } catch (e) {
+      setError(e.message || 'No se pudo iniciar sesión con Google.');
+    } finally {
+      setBusy(false);
     }
-    registerOrganization(reg);
-    setRegOk(true);
-    setError('');
   };
 
   return (
-    <div className="login-wrap">
+    <div className="login-screen">
       <div className="login-card">
-        <div className="login-tabs">
-          <button className={tab === 'login' ? 'active' : ''} onClick={() => { setTab('login'); setError(''); }}>
-            Iniciar Sesión
-          </button>
-          <button className={tab === 'register' ? 'active' : ''} onClick={() => { setTab('register'); setError(''); }}>
-            Registrar Organización
-          </button>
-        </div>
+        <div className="login-logo">A</div>
+        <h1>Arocha</h1>
+        <p className="tag">Portal de Control Interno de Refugios</p>
 
-        {error && <div className="login-err">{error}</div>}
+        {error && <div className="badge critico" style={{ display: 'block', marginBottom: 14, padding: 10, textTransform: 'none', letterSpacing: 0 }}>{error}</div>}
 
-        {tab === 'login' ? (
-          <form onSubmit={submitLogin}>
-            <div className="field">
-              <label>Correo electrónico</label>
-              <input
-                type="email"
-                placeholder="correo@organizacion.org"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                autoComplete="username"
-              />
-            </div>
-            <div className="field">
-              <label>Contraseña</label>
-              <div className="input-wrap">
-                <input
-                  type={showPass ? 'text' : 'password'}
-                  placeholder="••••••••"
-                  value={form.password}
-                  onChange={(e) => setForm({ ...form, password: e.target.value })}
-                  autoComplete="current-password"
-                />
-                <button type="button" className="eye-btn" onClick={() => setShowPass(!showPass)} aria-label="Mostrar contraseña">
-                  {showPass ? '🙈' : '👁️'}
-                </button>
-              </div>
-            </div>
-            <button type="button" className="forgot">¿Olvidaste tu contraseña?</button>
-            <button type="submit" className="btn-primary">Ingresar al Sistema</button>
-            <p className="login-hint">Cuenta demo del refugio: mama@refugio.org · refugio2026</p>
-          </form>
-        ) : regOk ? (
-          <div className="success-check">
-            <div className="circle">✓</div>
-            <h4>Solicitud enviada</h4>
-            <p>Tu organización quedó registrada y pasará por verificación. Te contactaremos al teléfono indicado.</p>
-            <button className="btn-primary" style={{ marginTop: 18 }} onClick={() => { setTab('login'); setRegOk(false); }}>
-              Volver al inicio de sesión
-            </button>
-          </div>
+        {firebaseReady ? (
+          <button className="btn-google" onClick={handleGoogle} disabled={busy}>
+            <GoogleIcon /> {busy ? 'Conectando…' : 'Iniciar Sesión con Google'}
+          </button>
         ) : (
-          <form onSubmit={submitRegister}>
-            <div className="field">
-              <label>Nombre de la organización</label>
-              <input value={reg.name} onChange={(e) => setReg({ ...reg, name: e.target.value })} placeholder="Refugio / ONG / Centro" />
-            </div>
-            <div className="field">
-              <label>Tipo</label>
-              <select value={reg.type} onChange={(e) => setReg({ ...reg, type: e.target.value })}>
-                {ORG_TYPES.map((t) => <option key={t}>{t}</option>)}
-              </select>
-            </div>
-            <div className="field">
-              <label>Estado</label>
-              <select value={reg.state} onChange={(e) => setReg({ ...reg, state: e.target.value })}>
-                {STATES.map((s) => <option key={s}>{s}</option>)}
-              </select>
-            </div>
-            <div className="field">
-              <label>Ciudad</label>
-              <input value={reg.city} onChange={(e) => setReg({ ...reg, city: e.target.value })} placeholder="Ciudad" />
-            </div>
-            <div className="field">
-              <label>Dirección detallada</label>
-              <input value={reg.address} onChange={(e) => setReg({ ...reg, address: e.target.value })} placeholder="Punto de referencia claro" />
-            </div>
-            <div className="field">
-              <label>Persona de contacto</label>
-              <input value={reg.contactName} onChange={(e) => setReg({ ...reg, contactName: e.target.value })} placeholder="Nombre y apellido" />
-            </div>
-            <div className="field">
-              <label>Teléfono</label>
-              <input value={reg.contactPhone} onChange={(e) => setReg({ ...reg, contactPhone: e.target.value })} placeholder="04XX-XXXXXXX" inputMode="tel" />
-            </div>
-            <button type="submit" className="btn-primary">Registrar organización</button>
-          </form>
+          <>
+            <button className="btn-google" onClick={() => setError('Firebase aún no está configurado. Usa el acceso demo o agrega las credenciales VITE_FIREBASE_* .')}>
+              <GoogleIcon /> Iniciar Sesión con Google
+            </button>
+            <button className="btn-ghost btn-demo" onClick={loginDemo}>
+              Entrar en modo demo →
+            </button>
+          </>
         )}
+
+        <p className="login-note">
+          Refugio Arocha · Municipio Sucre, Miranda<br />
+          Acceso restringido al personal autorizado.
+        </p>
       </div>
     </div>
   );

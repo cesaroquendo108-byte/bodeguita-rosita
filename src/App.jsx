@@ -1,30 +1,38 @@
-import { useApp } from './context/AppContext';
-import EmergencyBanner from './components/EmergencyBanner';
-import Navbar from './components/Navbar';
-import Home from './pages/Home';
-import Needs from './pages/Needs';
-import Orgs from './pages/Orgs';
-import Exterior from './pages/Exterior';
+import { useArocha } from './context/ArochaContext';
+import Sidebar from './components/Sidebar';
 import Login from './pages/Login';
-import Admin from './pages/Admin';
+import Dashboard from './pages/Dashboard';
+import Wallet from './pages/Wallet';
+import Requirements from './pages/Requirements';
+import Inventory from './pages/Inventory';
+import Planner from './pages/Planner';
 
 export default function App() {
-  const { view } = useApp();
+  const { user, authLoading, view } = useArocha();
+
+  if (authLoading) {
+    return (
+      <div className="login-screen">
+        <div className="login-card">
+          <div className="login-logo">A</div>
+          <p className="tag">Cargando sesión…</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) return <Login />;
 
   return (
-    <>
-      <EmergencyBanner />
-      <Navbar />
-      {view === 'home' && <Home />}
-      {view === 'needs' && <Needs />}
-      {view === 'orgs' && <Orgs />}
-      {view === 'exterior' && <Exterior />}
-      {view === 'login' && <Login />}
-      {view === 'admin' && <Admin />}
-      <footer className="footer">
-        <p><b>Ayuda en Camino</b> · Coordinación ciudadana de ayuda humanitaria · Venezuela 2026</p>
-        <p style={{ marginTop: 6 }}>Prototipo — los datos se guardan localmente en tu navegador.</p>
-      </footer>
-    </>
+    <div className="shell">
+      <Sidebar />
+      <main className="main">
+        {view === 'dashboard' && <Dashboard />}
+        {view === 'wallet' && <Wallet />}
+        {view === 'requirements' && <Requirements />}
+        {view === 'inventory' && <Inventory />}
+        {view === 'planner' && <Planner />}
+      </main>
+    </div>
   );
 }
