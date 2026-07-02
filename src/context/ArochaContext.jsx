@@ -1,13 +1,15 @@
-import { createContext, useContext, useState, useMemo, useCallback, useEffect } from 'react';
+import { createContext, useContext, useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import {
   ORG, mockTransactions, mockInventory, mockRequirements, mockPlanner,
-  mockPeople, mockActivities, RECIPES, HYGIENE_RATES, DAYS, MEALS, DEFAULT_ADMINS,
+  mockPeople, mockActivities, mockHabitability, mockAssets,
+  RECIPES, HYGIENE_RATES, DAYS, MEALS, DEFAULT_ADMINS,
 } from '../data/mockData';
-import {
-  firebaseReady, watchAuth, signInWithGoogle, signOutGoogle, fetchAdminRole,
-  getAdminsList, setAdminRoleInFirestore, removeAdminFromFirestore,
-} from '../firebase';
+import pb, {
+  pbUser, loginPassword, registerUser, loginGoogle as pbLoginGoogle, logoutPB,
+  fetchRole, listRoles, setRole, removeRole,
+  loadDataset, saveDataset, subscribeDatasets, noteRecordId, pingPB,
+} from '../pocketbase';
 
 const ArochaContext = createContext(null);
 
@@ -17,118 +19,231 @@ function nowLabel() {
     hour: 'numeric', minute: '2-digit', hour12: true,
   });
 }
-
-function roleForEmail(email) {
-  if (!email) return 'regular';
-  const e = email.toLowerCase();
-  if (DEFAULT_ADMINS.includes(e)) return 'admin';
-  return 'regular';
+function todayKey() { return new Date().toISOString().slice(0, 10); }
+function timeLabel() {
+  return new Date().toLocaleTimeString('es-VE', { hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
 const norm = (s) => String(s || '').toLowerCase()
   .replace(/[áàâä]/g, 'a').replace(/[éèêë]/g, 'e').replace(/[íìîï]/g, 'i')
   .replace(/[óòôö]/g, 'o').replace(/[úùûü]/g, 'u').replace(/ñ/g, 'n').trim();
 
+/** Sincroniza un dataset local -> PocketBase (guardado debounced anti-eco). */
+function useDatasetSync(connected, name, value, hydrated, lastRemote, timers) {
+  useEffect(() => {
+    if (!connected || !hydrated.current[name]) return;
+    const json = JSON.stringify(value);
+    if (json === lastRemote.current[name]) return;
+    clearTimeout(timers.current[name]);
+    timers.current[name] = setTimeout(() => {
+      lastRemote.current[name] = json;
+      saveDataset(ORG.id, name, value).catch((e) => console.warn('sync', name, e?.message));
+    }, 800);
+  }, [connected, name, value, hydrated, lastRemote, timers]);
+}
+
 export function ArochaProvider({ children }) {
-  // ---- Datos (todo asociado a orgId "arocha-1") ----
+  // ---- Datos (cache local SIEMPRE; PocketBase cuando hay sesion real) ----
   const [transactions, setTransactions] = useLocalStorage('arocha_wallet', mockTransactions);
   const [inventory, setInventory] = useLocalStorage('arocha_inventory', mockInventory);
+  const [movements, setMovements] = useLocalStorage('arocha_movements', []);
   const [requirements, setRequirements] = useLocalStorage('arocha_requirements', mockRequirements);
   const [planner, setPlanner] = useLocalStorage('arocha_planner', mockPlanner);
+  const [plannerLocked, setPlannerLocked] = useLocalStorage('arocha_planner_locked', false);
   const [people, setPeople] = useLocalStorage('arocha_people', mockPeople);
+  const [medsLog, setMedsLog] = useLocalStorage('arocha_meds_log', {});
   const [activities, setActivities] = useLocalStorage('arocha_activities', mockActivities);
+  const [habitability, setHabitability] = useLocalStorage('arocha_habitability', mockHabitability);
+  const [logbook, setLogbook] = useLocalStorage('arocha_logbook', []);
+  const [shifts, setShifts] = useLocalStorage('arocha_shifts', []);
+  const [assets, setAssets] = useLocalStorage('arocha_assets', mockAssets);
+  const [exitPasses, setExitPasses] = useLocalStorage('arocha_exit_passes', []);
+  const [kits, setKits] = useLocalStorage('arocha_kits', []);
   const [demoUser, setDemoUser] = useLocalStorage('arocha_demo_user', null);
   const [manualRate, setManualRate] = useLocalStorage('arocha_manual_rate', null);
-  const [localAdmins, setLocalAdmins] = useLocalStorage('arocha_admins', DEFAULT_ADMINS.map(email => ({ email, role: 'admin' })));
-  const [firestoreAdmins, setFirestoreAdmins] = useState([]);
 
-  // ---- Auth + roles ----
-  const [fbUser, setFbUser] = useState(null);
-  const [fsRole, setFsRole] = useState(null); // rol leido de Firestore /admins
-  const [authLoading, setAuthLoading] = useState(firebaseReady);
+  // ---- Auth (PocketBase con fallback demo) ----
+  const [pbAuth, setPbAuth] = useState(() => pbUser());
+  const [serverRole, setServerRole] = useState(null);
+  const user = pbAuth
+    ? { id: pbAuth.id, displayName: pbAuth.name || pbAuth.email, email: pbAuth.email, pb: true }
+    : demoUser;
 
-  const loadAdmins = useCallback(async () => {
-    if (firebaseReady) {
-      const list = await getAdminsList();
-      setFirestoreAdmins(list);
-    }
-  }, []);
+  const role = useMemo(() => {
+    if (!user) return 'regular';
+    const email = (user.email || '').toLowerCase();
+    if (DEFAULT_ADMINS.includes(email)) return 'admin';
+    if (user.demo) return user.demoRole === 'owner' ? 'admin' : (user.demoRole || 'admin');
+    const r = String(serverRole || 'regular').toLowerCase();
+    if (r === 'admin' || r === 'owner') return 'admin';
+    if (r === 'collaborator' || r === 'editor' || r === 'colaborador') return 'collaborator';
+    return 'regular';
+  }, [user, serverRole]);
 
   useEffect(() => {
-    if (!firebaseReady) return undefined;
-    const unsub = watchAuth(async (u) => {
-      setFbUser(u);
-      if (u?.email) {
-        setFsRole(await fetchAdminRole(u.email));
-        await loadAdmins();
-      } else {
-        setFsRole(null);
-      }
-      setAuthLoading(false);
-    });
-    return unsub;
-  }, [loadAdmins]);
+    let alive = true;
+    if (pbAuth?.email && !DEFAULT_ADMINS.includes(pbAuth.email.toLowerCase())) {
+      fetchRole(pbAuth.email).then((r) => { if (alive) setServerRole(r); });
+    }
+    return () => { alive = false; };
+  }, [pbAuth]);
 
-  const defaultAdminUser = {
-    displayName: 'Administrador Arocha',
-    email: 'mama@refugio.org',
-    demo: true,
-    demoRole: 'admin',
-  };
-
-  const user = (firebaseReady ? fbUser : demoUser) || defaultAdminUser;
-  // Mapeamos el rol final a: admin, collaborator, regular.
-  // Es retrocompatible con 'owner', 'editor', 'guest' si estuvieran en la BD de Firebase.
-  const role = useMemo(() => {
-    if (!user) return 'admin';
-    const raw = user.demoRole || (user.demo ? 'owner' : null) || fsRole || roleForEmail(user.email);
-    const r = String(raw || 'admin').toLowerCase();
-    if (r === 'owner' || r === 'admin') return 'admin';
-    if (r === 'editor' || r === 'collaborator' || r === 'colaborador') return 'collaborator';
-    return 'regular';
-  }, [user, fsRole]);
-
+  // ---- Matriz de permisos ----
+  const COLLAB_ACTIONS = useMemo(() => new Set([
+    'add', 'edit',                 // compatibilidad paginas existentes
+    'req.add', 'req.status',
+    'inv.move',
+    'census.add', 'census.edit', 'census.presence',
+    'meds.log', 'log.add',
+    'shift.assign', 'asset.loan', 'pass.manage',
+    'activity.add', 'activity.edit', 'activity.attendance',
+  ]), []);
   const can = useCallback((action) => {
     if (role === 'admin') return true;
-    if (role === 'collaborator') return action === 'add' || action === 'edit';
+    if (role === 'collaborator') {
+      if (action === 'planner.edit') return !plannerLocked;
+      return COLLAB_ACTIONS.has(action);
+    }
     return false;
-  }, [role]);
+  }, [role, plannerLocked, COLLAB_ACTIONS]);
   const canWallet = role === 'admin';
   const canDelete = role === 'admin';
+  const canEditInventory = role === 'admin';        // edicion directa de stock/fichas
+  const canMoveInventory = role !== 'regular';       // bitacora entrada/salida
+  const canManageRoles = role === 'admin';
+  const plannerEditable = role === 'admin' || (role === 'collaborator' && !plannerLocked);
 
-  const loginGoogle = useCallback(async () => {
-    const u = await signInWithGoogle();
-    setFbUser(u);
-    if (u?.email) setFsRole(await fetchAdminRole(u.email));
-  }, []);
-  const loginDemo = useCallback((demoRole = 'admin') => {
-    const names = { admin: 'Administrador 👑', collaborator: 'Colaborador ✏️', regular: 'Usuario Regular 👁️' };
-    const emails = { admin: DEFAULT_ADMINS[0], collaborator: 'colaborador@arocha.local', regular: 'regular@arocha.local' };
-    setDemoUser({ displayName: names[demoRole], email: emails[demoRole], demo: true, demoRole });
-  }, [setDemoUser]);
-  const logout = useCallback(async () => {
-    if (firebaseReady) await signOutGoogle();
+  // ---- Login / registro ----
+  const doLoginPassword = useCallback(async (email, password) => {
+    const rec = await loginPassword(email, password);
+    setPbAuth(rec);
     setDemoUser(null);
-    setFbUser(null);
-    setFsRole(null);
+  }, [setDemoUser]);
+  const doRegister = useCallback(async (name, email, password) => {
+    const rec = await registerUser(name, email, password);
+    setPbAuth(rec);
+    setDemoUser(null);
+  }, [setDemoUser]);
+  const doLoginGoogle = useCallback(async () => {
+    const rec = await pbLoginGoogle();
+    setPbAuth(rec);
+    setDemoUser(null);
+  }, [setDemoUser]);
+  const loginDemo = useCallback((demoRole = 'admin') => {
+    const names = { admin: 'Administrador (demo)', collaborator: 'Colaborador (demo)', regular: 'Usuario Regular (demo)' };
+    setDemoUser({ displayName: names[demoRole] || 'Demo', email: `${demoRole}@arocha.local`, demo: true, demoRole });
+  }, [setDemoUser]);
+  const logout = useCallback(() => {
+    logoutPB();
+    setPbAuth(null);
+    setDemoUser(null);
+    setServerRole(null);
   }, [setDemoUser]);
 
-  // ---- Tasa cambiaria (API Finve via proxy /api/rates) ----
+  // ---- Gestion de roles (solo admins) ----
+  const [rolesList, setRolesList] = useState([]);
+  const refreshRoles = useCallback(async () => {
+    try { setRolesList(await listRoles()); } catch { setRolesList([]); }
+  }, []);
+  const assignRole = useCallback(async (email, newRole) => {
+    await setRole(email, newRole);
+    await refreshRoles();
+  }, [refreshRoles]);
+  const revokeRole = useCallback(async (email) => {
+    await removeRole(email);
+    await refreshRoles();
+  }, [refreshRoles]);
+
+  // ---- Sincronizacion con PocketBase ----
+  const [connected, setConnected] = useState(false);
+  const hydrated = useRef({});
+  const lastRemote = useRef({});
+  const timers = useRef({});
+
+  const setterMap = useMemo(() => ({
+    wallet: setTransactions, inventory: setInventory, movements: setMovements,
+    requirements: setRequirements, planner: setPlanner, plannerLocked: setPlannerLocked,
+    people: setPeople, medsLog: setMedsLog, activities: setActivities,
+    habitability: setHabitability, logbook: setLogbook, shifts: setShifts,
+    assets: setAssets, exitPasses: setExitPasses, kits: setKits,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), []);
+
+  useEffect(() => {
+    if (!pbAuth) { setConnected(false); return undefined; }
+    let alive = true;
+    let unsub = () => {};
+    (async () => {
+      const ok = await pingPB();
+      if (!alive || !ok) return;
+      // hidratar cada dataset (primera vez: sube lo local)
+      const current = {
+        wallet: transactions, inventory, movements, requirements, planner, plannerLocked,
+        people, medsLog, activities, habitability, logbook, shifts, assets, exitPasses, kits,
+      };
+      for (const name of Object.keys(setterMap)) {
+        try {
+          const data = await loadDataset(ORG.id, name);
+          if (data !== undefined && data !== null) {
+            lastRemote.current[name] = JSON.stringify(data);
+            setterMap[name](data);
+          } else {
+            lastRemote.current[name] = JSON.stringify(current[name]);
+            await saveDataset(ORG.id, name, current[name]);
+          }
+          hydrated.current[name] = true;
+        } catch (e) { console.warn('hydrate', name, e?.message); }
+      }
+      if (!alive) return;
+      setConnected(true);
+      unsub = subscribeDatasets((name, data, id) => {
+        noteRecordId(name, id);
+        if (!setterMap[name]) return;
+        const json = JSON.stringify(data);
+        if (json === lastRemote.current[name]) return;
+        lastRemote.current[name] = json;
+        setterMap[name](data);
+      });
+      refreshRoles();
+    })();
+    return () => { alive = false; unsub(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pbAuth?.id]);
+
+  useDatasetSync(connected, 'wallet', transactions, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'inventory', inventory, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'movements', movements, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'requirements', requirements, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'planner', planner, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'plannerLocked', plannerLocked, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'people', people, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'medsLog', medsLog, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'activities', activities, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'habitability', habitability, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'logbook', logbook, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'shifts', shifts, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'assets', assets, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'exitPasses', exitPasses, hydrated, lastRemote, timers);
+  useDatasetSync(connected, 'kits', kits, hydrated, lastRemote, timers);
+
+  // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
   useEffect(() => {
     let alive = true;
     const load = async () => {
-      try {
-        const r = await fetch('/api/rates');
-        if (!r.ok) throw new Error('proxy no disponible');
-        const data = await r.json();
-        if (alive && data.rate) setRates({ ...data, manual: false });
-      } catch {
-        if (alive) {
-          setRates(manualRate
-            ? { rate: manualRate.rate, date: manualRate.date, source: 'Tasa manual', manual: true }
-            : { rate: 639.7, date: '2026-07-02', source: 'BCV (referencial)', manual: true });
-        }
+      const urls = ['/api/rates', 'https://arocha.vercel.app/api/rates'];
+      for (const u of urls) {
+        try {
+          const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
+          if (!r.ok) continue;
+          const data = await r.json();
+          if (alive && data.rate) { setRates({ ...data, manual: false }); return; }
+        } catch { /* siguiente */ }
+      }
+      if (alive) {
+        setRates(manualRate
+          ? { rate: manualRate.rate, date: manualRate.date, source: 'Tasa manual', manual: true }
+          : { rate: 639.7, date: '2026-07-02', source: 'BCV (referencial)', manual: true });
       }
     };
     load();
@@ -148,7 +263,7 @@ export function ArochaProvider({ children }) {
 
   // ---- Censo ----
   const addPerson = useCallback((p) => {
-    setPeople((prev) => [{ ...p, id: `p${Date.now()}`, orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
+    setPeople((prev) => [{ presence: 'Presente', schooling: 'No aplica', ...p, id: `p${Date.now()}`, orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
   }, [setPeople]);
   const updatePerson = useCallback((id, patch) => {
     setPeople((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -158,17 +273,32 @@ export function ArochaProvider({ children }) {
   }, [setPeople]);
 
   const demographics = useMemo(() => {
-    const total = people.length;
-    const kids = people.filter((p) => p.age <= 12).length;
-    const toddlers = people.filter((p) => p.age <= 3).length;
-    const teens = people.filter((p) => p.age >= 13 && p.age <= 17).length;
-    const adults = people.filter((p) => p.age >= 18 && p.age <= 59).length;
-    const seniors = people.filter((p) => p.age >= 60).length;
-    const female = people.filter((p) => p.sex === 'Femenino').length;
-    const male = people.filter((p) => p.sex === 'Masculino').length;
-    const medicalAlerts = people.filter((p) => p.medication && !/^(ninguna|ninguno|no|—|-)?$/i.test(p.medication.trim()));
-    return { total, kids, toddlers, teens, adults, seniors, female, male, medicalAlerts };
+    const active = people.filter((p) => p.presence !== 'Egresado');
+    const present = people.filter((p) => !p.presence || p.presence === 'Presente');
+    const total = active.length;
+    const kids = active.filter((p) => p.age <= 12).length;
+    const toddlers = active.filter((p) => p.age <= 3).length;
+    const teens = active.filter((p) => p.age >= 13 && p.age <= 17).length;
+    const adults = active.filter((p) => p.age >= 18 && p.age <= 59).length;
+    const seniors = active.filter((p) => p.age >= 60).length;
+    const female = active.filter((p) => p.sex === 'Femenino').length;
+    const male = active.filter((p) => p.sex === 'Masculino').length;
+    const women1250 = active.filter((p) => p.sex === 'Femenino' && p.age >= 12 && p.age <= 50).length;
+    const medicalAlerts = active.filter((p) => p.medication && !/^(ninguna|ninguno|no|—|-)?$/i.test(p.medication.trim()));
+    const unschooledMinors = active.filter((p) => p.age < 18 && p.schooling === 'Desescolarizado');
+    return { total, presentCount: present.length, kids, toddlers, teens, adults, seniors, female, male, women1250, medicalAlerts, unschooledMinors };
   }, [people]);
+
+  // ---- Toma de medicamentos (anti doble dosis) ----
+  const medDoseToday = useCallback((personId) => medsLog[`${personId}|${todayKey()}`] || null, [medsLog]);
+  const registerMedDose = useCallback((personId) => {
+    const key = `${personId}|${todayKey()}`;
+    const existing = medsLog[key];
+    if (existing) return { ok: false, existing };
+    const entry = { time: timeLabel(), by: user?.displayName || user?.email || 'desconocido' };
+    setMedsLog((prev) => ({ ...prev, [key]: entry }));
+    return { ok: true, entry };
+  }, [medsLog, setMedsLog, user]);
 
   // ---- Billetera + tesoreria ----
   const wallet = useMemo(() => {
@@ -191,15 +321,15 @@ export function ArochaProvider({ children }) {
 
   const addTransaction = useCallback((tx) => {
     setTransactions((prev) => [
-      { ...tx, id: `t${Date.now()}`, orgId: ORG.id, amount: Math.abs(Number(tx.amount) || 0), date: nowLabel() },
+      { ...tx, id: `t${Date.now()}`, orgId: ORG.id, amount: Math.abs(Number(tx.amount) || 0), date: nowLabel(), by: user?.email || '' },
       ...prev,
     ]);
-  }, [setTransactions]);
+  }, [setTransactions, user]);
   const deleteTransaction = useCallback((id) => {
     setTransactions((prev) => prev.filter((t) => t.id !== id));
   }, [setTransactions]);
 
-  // ---- Inventario ----
+  // ---- Inventario (edicion directa: solo admin) ----
   const addInventoryItem = useCallback((item) => {
     setInventory((prev) => [{
       ...item, id: `i${Date.now()}`, orgId: ORG.id,
@@ -214,13 +344,36 @@ export function ArochaProvider({ children }) {
     setInventory((prev) => prev.filter((i) => i.id !== id));
   }, [setInventory]);
 
-  // ---- Requerimientos ----
+  // ---- Movimientos de almacen (bitacora auditable, para colaboradores) ----
+  const applyMovement = useCallback(({ itemId, type, qty, concept }) => {
+    const item = inventory.find((i) => i.id === itemId);
+    if (!item) return { ok: false, error: 'Insumo no encontrado' };
+    const q = Math.max(1, Number(qty) || 0);
+    if (type === 'Salida' && Number(item.stock) < q) {
+      return { ok: false, error: `Stock insuficiente: solo hay ${item.stock} ${item.unit}` };
+    }
+    setInventory((prev) => prev.map((i) => (
+      i.id === itemId ? { ...i, stock: type === 'Entrada' ? Number(i.stock) + q : Number(i.stock) - q } : i
+    )));
+    setMovements((prev) => [{
+      id: `m${Date.now()}`, orgId: ORG.id, itemId, itemName: item.name, type, qty: q,
+      concept: concept || '', by: user?.displayName || user?.email || 'desconocido', date: nowLabel(),
+    }, ...prev]);
+    return { ok: true };
+  }, [inventory, setInventory, setMovements, user]);
+
+  // ---- Requerimientos (con deteccion de duplicados) ----
+  const findDuplicateRequirement = useCallback((itemName) => {
+    const n = norm(itemName);
+    return requirements.find((r) => norm(r.item) === n && r.status !== 'Adquirido') || null;
+  }, [requirements]);
   const addRequirement = useCallback((req) => {
     setRequirements((prev) => [{
       ...req, id: `r${Date.now()}${Math.floor(Math.random() * 1000)}`, orgId: ORG.id,
-      qty: Number(req.qty) || 1, cost: Number(req.cost) || 0, date: nowLabel().split(',')[0],
+      qty: Number(req.qty) || 1, cost: Number(req.cost) || 0,
+      date: nowLabel().split(',')[0], createdBy: user?.displayName || user?.email || 'sistema',
     }, ...prev]);
-  }, [setRequirements]);
+  }, [setRequirements, user]);
   const updateRequirement = useCallback((id, patch) => {
     setRequirements((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
   }, [setRequirements]);
@@ -228,7 +381,7 @@ export function ArochaProvider({ children }) {
     setRequirements((prev) => prev.filter((r) => r.id !== id));
   }, [setRequirements]);
 
-  // ---- Planificador ----
+  // ---- Planificador (con candado y presencia) ----
   const setMeal = useCallback((day, meal, recipeId) => {
     setPlanner((prev) => {
       const key = `${day}|${meal}`;
@@ -238,9 +391,10 @@ export function ArochaProvider({ children }) {
       return next;
     });
   }, [setPlanner]);
+  const togglePlannerLock = useCallback(() => setPlannerLocked((v) => !v), [setPlannerLocked]);
 
   const verifyWeeklySupply = useCallback(() => {
-    const totalPeople = Math.max(1, people.length);
+    const totalPeople = Math.max(1, demographics.presentCount);
     const gramsNeeded = {};
     Object.values(planner).forEach((cell) => {
       const recipe = RECIPES.find((r) => r.id === cell.recipeId);
@@ -264,33 +418,27 @@ export function ArochaProvider({ children }) {
         ok: Boolean(item) && ok,
       };
     });
-  }, [planner, inventory, people.length]);
+  }, [planner, inventory, demographics.presentCount]);
 
-  /** 🛒 Crea requerimientos automaticos por cada faltante del reporte semanal. */
   const createRequirementsFromReport = useCallback((report) => {
     let created = 0;
     report.forEach((r) => {
-      if (r.ok) return;
+      if (r.ok || findDuplicateRequirement(r.name)) return;
       const qty = r.missingUnits && r.missingUnits > 0 ? r.missingUnits : 1;
       addRequirement({
-        item: r.name,
-        qty,
+        item: r.name, qty,
         cost: Number((qty * (r.unitCost || 0)).toFixed(2)),
-        urgency: 'Crítico',
-        parish: 'Petare',
-        status: 'Pendiente',
+        urgency: 'Crítico', parish: 'Petare', status: 'Pendiente',
       });
       created += 1;
     });
     return created;
-  }, [addRequirement]);
+  }, [addRequirement, findDuplicateRequirement]);
 
-  // ---- Censo medico <-> inventario de medicinas ----
-  /** Estado del stock de la medicina que necesita una persona. */
+  // ---- Censo medico <-> inventario ----
   const medicineStatusFor = useCallback((person) => {
     const med = norm(person.medication);
     if (!med || ['ninguna', 'ninguno', 'no', '', '—', '-'].includes(med)) return null;
-    // match difuso: el nombre del item contiene la 1ra palabra de la medicina o viceversa
     const firstWord = med.split(/\s+/)[0];
     const item = inventory.find((i) => {
       const n = norm(i.name);
@@ -300,53 +448,42 @@ export function ArochaProvider({ children }) {
     const low = Number(item.stock) <= 0 || Number(item.stock) < Number(item.goal) * 0.25;
     return { found: true, stock: Number(item.stock), unit: item.unit, low, label: Number(item.stock) <= 0 ? 'Agotado en almacén' : (low ? 'Stock bajo' : 'En stock') };
   }, [inventory]);
-
-  /** ➕ Requerimiento critico rapido de una medicina (10 unidades). */
   const requireMedicine = useCallback((medicationName) => {
-    addRequirement({
-      item: medicationName,
-      qty: 10,
-      cost: 0,
-      urgency: 'Crítico',
-      parish: 'Petare',
-      status: 'Pendiente',
-    });
-  }, [addRequirement]);
+    if (findDuplicateRequirement(medicationName)) return false;
+    addRequirement({ item: medicationName, qty: 10, cost: 0, urgency: 'Crítico', parish: 'Petare', status: 'Pendiente' });
+    return true;
+  }, [addRequirement, findDuplicateRequirement]);
 
-  // ---- Calculadora demografica de aseo ----
+  // ---- Calculadora de aseo (incluye higiene femenina) ----
   const hygieneDemand = useMemo(() => {
     const totalPeople = demographics.total;
     return HYGIENE_RATES.map((h) => {
       let demand;
-      if (h.per === 'toddler') demand = Math.ceil(demographics.toddlers * h.qtyPerWeek);
+      if (h.per === 'toddler') demand = demographics.toddlers * h.qtyPerWeek;
+      else if (h.per === 'women') demand = Math.ceil(demographics.women1250 * (h.qtyPerWeek || 0.25));
       else demand = Math.ceil((totalPeople / h.people) * h.qtyPerWeek);
-      demand = Math.max(h.per === 'toddler' && demographics.toddlers === 0 ? 0 : demand, demographics.toddlers === 0 && h.per === 'toddler' ? 0 : demand);
       const item = inventory.find((i) => norm(i.name) === norm(h.item));
       const stock = item ? Number(item.stock) : 0;
-      const deficit = Math.max(0, demand - stock);
+      const deficit = Math.max(0, Math.ceil(demand) - stock);
       return {
-        item: h.item, rule: h.rule, demand, stock,
+        item: h.item, rule: h.rule, demand: Math.ceil(demand), stock,
         unit: item ? item.unit : 'unidades',
         unitCost: item ? Number(item.unitCost) || 0 : 0,
-        registered: Boolean(item),
-        ok: deficit === 0,
-        deficit,
+        registered: Boolean(item), ok: deficit === 0, deficit,
       };
     });
   }, [inventory, demographics]);
-
   const addHygieneDeficitToRequirements = useCallback((row) => {
+    if (findDuplicateRequirement(row.item)) return false;
     addRequirement({
-      item: row.item,
-      qty: row.deficit,
+      item: row.item, qty: row.deficit,
       cost: Number((row.deficit * (row.unitCost || 0)).toFixed(2)),
-      urgency: 'Alto',
-      parish: 'Petare',
-      status: 'Pendiente',
+      urgency: 'Alto', parish: 'Petare', status: 'Pendiente',
     });
-  }, [addRequirement]);
+    return true;
+  }, [addRequirement, findDuplicateRequirement]);
 
-  // ---- Vencimientos (proximos 15 dias) ----
+  // ---- Vencimientos ----
   const expiringItems = useMemo(() => {
     const today = new Date();
     const limit = new Date(today.getTime() + 15 * 24 * 3600 * 1000);
@@ -355,49 +492,116 @@ export function ArochaProvider({ children }) {
       .map((i) => ({ ...i, expiry: new Date(`${i.expiryDate}T12:00:00`) }))
       .filter((i) => !Number.isNaN(i.expiry.getTime()) && i.expiry <= limit)
       .sort((a, b) => a.expiry - b.expiry)
-      .map((i) => ({
-        ...i,
-        expired: i.expiry < today,
-        daysLeft: Math.ceil((i.expiry - today) / (24 * 3600 * 1000)),
-      }));
+      .map((i) => ({ ...i, expired: i.expiry < today, daysLeft: Math.ceil((i.expiry - today) / (24 * 3600 * 1000)) }));
   }, [inventory]);
 
-  // ---- Reporte WhatsApp ----
-  const buildWhatsAppReport = useCallback(() => {
-    const D = demographics;
-    const low = inventory.filter((i) => Number(i.stock) < Number(i.goal) * 0.25);
-    const missingMeds = D.medicalAlerts
-      .map((p) => ({ p, st: medicineStatusFor(p) }))
-      .filter(({ st }) => st && (st.stock <= 0 || !st.found));
-    const fmt = (n) => Number(n).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    const lines = [
-      '🏫 *REFUGIO AROCHA - REPORTE DE SITUACIÓN*',
-      '📍 Municipio Sucre, Miranda (Caracas)',
-      `📅 ${nowLabel()}`,
-      '',
-      '🧑‍🤝‍🧑 *CENSO DE DAMNIFICADOS:*',
-      `- Total alojados: ${D.total} personas (${D.kids} niños, ${D.medicalAlerts.length} alertas médicas activas).`,
-      '',
-      '💰 *BILLETERA Y CAPITAL:*',
-      `- Saldo de Caja: $${fmt(wallet.usd)} USD / Bs. ${fmt(wallet.bs)}`,
-      rates?.rate ? `- Tasa BCV: Bs. ${fmt(rates.rate)} por USD (${rates.date})` : null,
-      `- Déficit para metas de insumos: ${treasury.donationGap > 0 ? `$${fmt(treasury.donationGap)} pendiente por donar` : 'cubierto ✅'}`,
-      '',
-      '🚨 *INSUMOS CRÍTICOS EN ALERTA (STOCK BAJO):*',
-      ...(low.length ? low.map((i) => `- ${i.name}: ${i.stock}/${i.goal} ${i.unit}`) : ['- Sin alertas ✅']),
-      '',
-      '💊 *MEDICINAS FALTANTES PARA PACIENTES:*',
-      ...(missingMeds.length ? missingMeds.map(({ p }) => `- ${p.medication} (${p.name})`) : ['- Cobertura completa ✅']),
-      '',
-      '🍽️ *MENÚ SEMANAL:*',
-      `- Comidas planificadas: ${Object.keys(planner).length} / ${DAYS.length * MEALS.length} comidas.`,
-    ].filter((l) => l !== null);
-    return lines.join('\n');
-  }, [demographics, inventory, wallet, treasury, planner, rates, medicineStatusFor]);
+  // ---- Habitabilidad ----
+  const updateHabitability = useCallback((patch) => {
+    setHabitability((prev) => ({ ...prev, ...patch }));
+  }, [setHabitability]);
+  const updateBathroom = useCallback((id, patch) => {
+    setHabitability((prev) => ({
+      ...prev,
+      bathrooms: (prev.bathrooms || []).map((b) => (b.id === id ? { ...b, ...patch } : b)),
+    }));
+  }, [setHabitability]);
+  const gasDaysLeft = useMemo(() => {
+    const ppl = Math.max(1, demographics.presentCount);
+    return Math.floor((Number(habitability.gasFull) || 0) * (Number(habitability.gasDaysPerTank) || 5) * 30 / ppl);
+  }, [habitability, demographics.presentCount]);
 
-  // ---- Actividades recreativas ----
+  // ---- Bitacora de novedades ----
+  const addLogEntry = useCallback((text, severity = 'Info') => {
+    setLogbook((prev) => [{
+      id: `lg${Date.now()}`, orgId: ORG.id, text: text.trim(), severity,
+      userEmail: user?.displayName || user?.email || 'desconocido', timestamp: nowLabel(),
+    }, ...prev].slice(0, 400));
+  }, [setLogbook, user]);
+
+  // ---- Guardias ----
+  const assignShift = useCallback((day, type, personId) => {
+    setShifts((prev) => {
+      const found = prev.find((s) => s.day === day && s.type === type);
+      if (found) {
+        if (found.peopleIds.includes(personId)) return prev;
+        return prev.map((s) => (s.id === found.id ? { ...s, peopleIds: [...s.peopleIds, personId] } : s));
+      }
+      return [...prev, { id: `sh${Date.now()}`, orgId: ORG.id, day, type, peopleIds: [personId], notes: '' }];
+    });
+  }, [setShifts]);
+  const removeFromShift = useCallback((day, type, personId) => {
+    setShifts((prev) => prev
+      .map((s) => (s.day === day && s.type === type ? { ...s, peopleIds: s.peopleIds.filter((p) => p !== personId) } : s))
+      .filter((s) => s.peopleIds.length > 0));
+  }, [setShifts]);
+
+  // ---- Prestamos de activos ----
+  const loanAsset = useCallback((assetId, personId) => {
+    setAssets((prev) => prev.map((a) => (
+      a.id === assetId ? { ...a, status: 'Prestado', borrowedBy: personId, borrowedAt: nowLabel() } : a
+    )));
+  }, [setAssets]);
+  const returnAsset = useCallback((assetId) => {
+    setAssets((prev) => prev.map((a) => (
+      a.id === assetId ? { ...a, status: 'Disponible', borrowedBy: null, borrowedAt: null } : a
+    )));
+  }, [setAssets]);
+  const addAsset = useCallback((name) => {
+    setAssets((prev) => [{ id: `as${Date.now()}`, orgId: ORG.id, name, status: 'Disponible', borrowedBy: null, borrowedAt: null }, ...prev]);
+  }, [setAssets]);
+
+  // ---- Pases de salida de menores ----
+  const [clockTick, setClockTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setClockTick((v) => v + 1), 60000);
+    return () => clearInterval(t);
+  }, []);
+  const addExitPass = useCallback(({ childId, authorizedAdult, destination, expectedReturnTime }) => {
+    setExitPasses((prev) => [{
+      id: `xp${Date.now()}`, orgId: ORG.id, childId, authorizedAdult, destination,
+      outTime: nowLabel(), outDate: todayKey(), expectedReturnTime, returnedAt: null, status: 'Fuera',
+      by: user?.displayName || user?.email || '',
+    }, ...prev]);
+  }, [setExitPasses, user]);
+  const confirmReturn = useCallback((passId) => {
+    setExitPasses((prev) => prev.map((p) => (p.id === passId ? { ...p, status: 'Retornado', returnedAt: nowLabel() } : p)));
+  }, [setExitPasses]);
+  const overduePasses = useMemo(() => {
+    void clockTick;
+    const now = new Date();
+    return exitPasses.filter((p) => {
+      if (p.status !== 'Fuera' || !p.expectedReturnTime) return false;
+      const exp = new Date(`${p.outDate || todayKey()}T${p.expectedReturnTime}`);
+      return !Number.isNaN(exp.getTime()) && now > exp;
+    });
+  }, [exitPasses, clockTick]);
+
+  // ---- Asistencia recreativa (seguridad infantil) ----
+  const markAttendance = useCallback((activityId, personId, phase) => {
+    setActivities((prev) => prev.map((a) => {
+      if (a.id !== activityId) return a;
+      const att = { ...(a.attendance || {}) };
+      const cur = att[personId] || { in: null, out: null };
+      att[personId] = phase === 'in' ? { ...cur, in: timeLabel() } : { ...cur, out: timeLabel() };
+      return { ...a, attendance: att };
+    }));
+  }, [setActivities]);
+  const pendingExitAlerts = useMemo(() => {
+    const alerts = [];
+    activities.forEach((a) => {
+      Object.entries(a.attendance || {}).forEach(([pid, rec]) => {
+        if (rec.in && !rec.out) {
+          const person = people.find((p) => p.id === pid);
+          if (person) alerts.push({ activity: a.title, person: person.name, in: rec.in });
+        }
+      });
+    });
+    return alerts;
+  }, [activities, people]);
+
+  // ---- Actividades ----
   const addActivity = useCallback((a) => {
-    setActivities((prev) => [{ ...a, id: `a${Date.now()}`, orgId: ORG.id }, ...prev]);
+    setActivities((prev) => [{ ...a, id: `a${Date.now()}`, orgId: ORG.id, attendance: {} }, ...prev]);
   }, [setActivities]);
   const updateActivity = useCallback((id, patch) => {
     setActivities((prev) => prev.map((a) => (a.id === id ? { ...a, ...patch } : a)));
@@ -417,39 +621,57 @@ export function ArochaProvider({ children }) {
     });
   }, [setActivities, setInventory]);
 
-  // ---- Administradores y Roles ----
-  const adminsList = useMemo(() => {
-    return firebaseReady ? firestoreAdmins : localAdmins;
-  }, [firestoreAdmins, localAdmins]);
+  // ---- Kits de entrega familiar ----
+  const registerKit = useCallback(({ personId, description }) => {
+    setKits((prev) => [{
+      id: `k${Date.now()}`, orgId: ORG.id, personId, description,
+      date: nowLabel(), by: user?.displayName || user?.email || '',
+    }, ...prev]);
+  }, [setKits, user]);
 
-  const saveAdminRole = useCallback(async (email, targetRole) => {
-    const e = email.toLowerCase().trim();
-    if (firebaseReady) {
-      await setAdminRoleInFirestore(e, targetRole);
-      await loadAdmins();
-    } else {
-      setLocalAdmins(prev => {
-        const filtered = prev.filter(a => a.email !== e);
-        return [...filtered, { email: e, role: targetRole }];
-      });
-    }
-  }, [loadAdmins, setLocalAdmins]);
-
-  const removeAdminRole = useCallback(async (email) => {
-    const e = email.toLowerCase().trim();
-    if (firebaseReady) {
-      await removeAdminFromFirestore(e);
-      await loadAdmins();
-    } else {
-      setLocalAdmins(prev => prev.filter(a => a.email !== e));
-    }
-  }, [loadAdmins, setLocalAdmins]);
+  // ---- Reporte WhatsApp ----
+  const buildWhatsAppReport = useCallback(() => {
+    const D = demographics;
+    const low = inventory.filter((i) => Number(i.stock) < Number(i.goal) * 0.25);
+    const missingMeds = D.medicalAlerts
+      .map((p) => ({ p, st: medicineStatusFor(p) }))
+      .filter(({ st }) => st && (st.stock <= 0 || !st.found));
+    const fmt = (n) => Number(n).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const lines = [
+      '🏫 *REFUGIO AROCHA - REPORTE DE SITUACIÓN*',
+      '📍 Municipio Sucre, Miranda (Caracas)',
+      `📅 ${nowLabel()}`,
+      '',
+      '🧑‍🤝‍🧑 *CENSO:*',
+      `- Total: ${D.total} (${D.presentCount} presentes hoy, ${D.kids} niños, ${D.medicalAlerts.length} alertas médicas).`,
+      '',
+      '💰 *BILLETERA:*',
+      `- Saldo: $${fmt(wallet.usd)} USD / Bs. ${fmt(wallet.bs)}`,
+      rates?.rate ? `- Tasa BCV: Bs. ${fmt(rates.rate)} (${rates.date})` : null,
+      `- Déficit para metas: ${treasury.donationGap > 0 ? `$${fmt(treasury.donationGap)} pendiente` : 'cubierto ✅'}`,
+      '',
+      '🏠 *HABITABILIDAD:*',
+      `- Tanque de agua: ${habitability.waterTankPct}% · Gas: ${habitability.gasFull} bombona(s) llena(s) (~${gasDaysLeft} días)`,
+      `- Baños dañados: ${(habitability.bathrooms || []).filter((b) => b.status !== 'Operativo').map((b) => b.name).join(', ') || 'ninguno ✅'}`,
+      '',
+      '🚨 *STOCK CRÍTICO:*',
+      ...(low.length ? low.slice(0, 10).map((i) => `- ${i.name}: ${i.stock}/${i.goal} ${i.unit}`) : ['- Sin alertas ✅']),
+      '',
+      '💊 *MEDICINAS FALTANTES:*',
+      ...(missingMeds.length ? missingMeds.map(({ p }) => `- ${p.medication} (${p.name})`) : ['- Cobertura completa ✅']),
+      '',
+      '🍽️ *MENÚ SEMANAL:*',
+      `- Comidas planificadas: ${Object.keys(planner).length} / ${DAYS.length * MEALS.length}${plannerLocked ? ' (menú aprobado 🔒)' : ''}.`,
+    ].filter((l) => l !== null);
+    return lines.join('\n');
+  }, [demographics, inventory, wallet, treasury, planner, plannerLocked, rates, medicineStatusFor, habitability, gasDaysLeft]);
 
   // ---- Stats ----
   const stats = useMemo(() => ({
     walletUsd: wallet.usd,
     walletBs: wallet.bs,
     people: demographics.total,
+    present: demographics.presentCount,
     medicalAlerts: demographics.medicalAlerts.length,
     criticalPending: requirements.filter((r) => r.urgency === 'Crítico' && r.status !== 'Adquirido').length,
     stockItems: inventory.reduce((s, i) => s + Number(i.stock || 0), 0),
@@ -459,24 +681,35 @@ export function ArochaProvider({ children }) {
     activities: activities.length,
     donationGap: treasury.donationGap,
     expiring: expiringItems.length,
-  }), [wallet, demographics, requirements, inventory, planner, activities, treasury, expiringItems]);
+    overduePasses: overduePasses.length,
+    gasDaysLeft,
+  }), [wallet, demographics, requirements, inventory, planner, activities, treasury, expiringItems, overduePasses, gasDaysLeft]);
 
   const value = {
     org: ORG,
-    user, role, can, canWallet, canDelete,
-    authLoading, firebaseReady, loginGoogle, loginDemo, logout,
+    user, role, can, canWallet, canDelete, canEditInventory, canMoveInventory, canManageRoles, plannerEditable,
+    connected,
+    authLoading: false,
+    loginPassword: doLoginPassword, register: doRegister, loginGoogle: doLoginGoogle, loginDemo, logout,
+    rolesList, refreshRoles, assignRole, revokeRole,
     view, navigate,
     rates, setManualExchangeRate,
     transactions, wallet, treasury, addTransaction, deleteTransaction,
     inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem,
-    requirements, addRequirement, updateRequirement, deleteRequirement,
-    planner, setMeal, verifyWeeklySupply, createRequirementsFromReport,
+    movements, applyMovement,
+    requirements, addRequirement, updateRequirement, deleteRequirement, findDuplicateRequirement,
+    planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, plannerLocked, togglePlannerLock,
     people, demographics, addPerson, updatePerson, deletePerson,
-    medicineStatusFor, requireMedicine,
+    medicineStatusFor, requireMedicine, medDoseToday, registerMedDose,
     hygieneDemand, addHygieneDeficitToRequirements,
     expiringItems, buildWhatsAppReport,
-    activities, addActivity, updateActivity, deleteActivity, consumeActivityMaterials,
-    adminsList, saveAdminRole, removeAdminRole,
+    habitability, updateHabitability, updateBathroom, gasDaysLeft,
+    logbook, addLogEntry,
+    shifts, assignShift, removeFromShift,
+    assets, loanAsset, returnAsset, addAsset,
+    exitPasses, addExitPass, confirmReturn, overduePasses,
+    activities, addActivity, updateActivity, deleteActivity, consumeActivityMaterials, markAttendance, pendingExitAlerts,
+    kits, registerKit,
     stats,
   };
 

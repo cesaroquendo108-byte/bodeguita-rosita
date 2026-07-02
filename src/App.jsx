@@ -8,21 +8,14 @@ import Requirements from './pages/Requirements';
 import Inventory from './pages/Inventory';
 import Planner from './pages/Planner';
 import Activities from './pages/Activities';
+import Habitability from './pages/Habitability';
+import LogBook from './pages/LogBook';
+import Shifts from './pages/Shifts';
+import AuditReport from './pages/AuditReport';
 import Roles from './pages/Roles';
 
 export default function App() {
-  const { user, authLoading, view } = useArocha();
-
-  if (authLoading) {
-    return (
-      <div className="login-screen">
-        <div className="login-card">
-          <div className="login-logo">A</div>
-          <p className="tag">Cargando sesión…</p>
-        </div>
-      </div>
-    );
-  }
+  const { user, view } = useArocha();
 
   if (!user) return <Login />;
 
@@ -37,6 +30,10 @@ export default function App() {
         {view === 'inventory' && <Inventory />}
         {view === 'planner' && <Planner />}
         {view === 'activities' && <Activities />}
+        {view === 'habitability' && <Habitability />}
+        {view === 'logbook' && <LogBook />}
+        {view === 'shifts' && <Shifts />}
+        {view === 'audit' && <AuditReport />}
         {view === 'roles' && <Roles />}
       </main>
     </div>

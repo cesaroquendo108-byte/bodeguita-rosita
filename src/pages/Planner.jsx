@@ -3,7 +3,7 @@ import { useArocha } from '../context/ArochaContext';
 import { DAYS, MEALS, RECIPES } from '../data/mockData';
 
 export default function Planner() {
-  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can } = useArocha();
+  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role } = useArocha();
   const [editingCell, setEditingCell] = useState(null); // { day, meal }
   const [report, setReport] = useState(null);
   const [generated, setGenerated] = useState(0);
@@ -30,10 +30,15 @@ export default function Planner() {
         <div>
           <h1 className="page-title">🍽️ Planificador de Alimentos</h1>
           <p className="page-sub">
-            Recetas de contingencia calculadas para <b style={{ color: 'var(--accent)' }}>{demographics.total} persona(s)</b> del censo.
+            Recetas para <b style={{ color: 'var(--accent)' }}>{demographics.presentCount} persona(s) presentes</b>. {plannerLocked && <span className="badge critico" style={{ textTransform: 'none' }}>🔒 Menú aprobado — solo un Admin lo modifica</span>}
           </p>
         </div>
-        <button className="btn-primary" onClick={runVerify}>🔎 Verificar Abastecimiento Semanal</button>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {role === 'admin' && (
+            <button className="btn-ghost" onClick={togglePlannerLock}>{plannerLocked ? '🔓 Desbloquear menú' : '🔒 Aprobar y bloquear menú'}</button>
+          )}
+          <button className="btn-primary" onClick={runVerify}>🔎 Verificar Abastecimiento Semanal</button>
+        </div>
       </div>
 
       {report && (
@@ -109,7 +114,7 @@ export default function Planner() {
                 <div
                   key={meal}
                   className={`meal-cell ${recipe ? '' : 'empty'}`}
-                  onClick={() => can('edit') && setEditingCell({ day, meal })}
+                  onClick={() => plannerEditable && setEditingCell({ day, meal })}
                   role="button"
                 >
                   <div className="meal-lbl">{meal}</div>

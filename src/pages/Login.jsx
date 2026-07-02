@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { useArocha } from '../context/ArochaContext';
-import { ROLES } from '../data/mockData';
 
 const GoogleIcon = () => (
   <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true">
@@ -12,19 +11,27 @@ const GoogleIcon = () => (
 );
 
 export default function Login() {
-  const { loginGoogle, loginDemo, firebaseReady } = useArocha();
+  const { loginPassword, register, loginGoogle, loginDemo } = useArocha();
+  const [tab, setTab] = useState('login');
+  const [form, setForm] = useState({ name: '', email: '', password: '' });
+  const [showPass, setShowPass] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
-  const handleGoogle = async () => {
+  const run = async (fn) => {
     setBusy(true); setError('');
-    try {
-      await loginGoogle();
-    } catch (e) {
-      setError(e.message || 'No se pudo iniciar sesión con Google.');
-    } finally {
-      setBusy(false);
-    }
+    try { await fn(); } catch (e) {
+      setError(e?.response?.message || e?.message || 'Error de conexión con el servidor.');
+    } finally { setBusy(false); }
+  };
+
+  const submit = (e) => {
+    e.preventDefault();
+    if (!form.email.trim() || !form.password) return setError('Completa correo y contraseña.');
+    if (tab === 'register' && form.password.length < 8) return setError('La contraseña debe tener al menos 8 caracteres.');
+    run(() => (tab === 'login'
+      ? loginPassword(form.email.trim(), form.password)
+      : register(form.name.trim() || form.email.split('@')[0], form.email.trim(), form.password)));
   };
 
   return (
@@ -34,37 +41,49 @@ export default function Login() {
         <h1>Arocha</h1>
         <p className="tag">Portal de Control Interno de Refugios</p>
 
+        <div className="login-tabs" style={{ display: 'flex', background: 'var(--card-2)', padding: 4, borderRadius: 9, marginBottom: 18 }}>
+          <button className={tab === 'login' ? 'btn-primary' : 'btn-ghost'} style={{ flex: 1, padding: 9, border: 'none' }} onClick={() => { setTab('login'); setError(''); }}>Entrar</button>
+          <button className={tab === 'register' ? 'btn-primary' : 'btn-ghost'} style={{ flex: 1, padding: 9, border: 'none' }} onClick={() => { setTab('register'); setError(''); }}>Registrarme</button>
+        </div>
+
         {error && <div className="badge critico" style={{ display: 'block', marginBottom: 14, padding: 10, textTransform: 'none', letterSpacing: 0 }}>{error}</div>}
 
-        {firebaseReady ? (
-          <button className="btn-google" onClick={handleGoogle} disabled={busy}>
-            <GoogleIcon /> {busy ? 'Conectando…' : 'Iniciar Sesión con Google'}
-          </button>
-        ) : (
-          <>
-            <button className="btn-google" onClick={() => setError('Firebase aún no está configurado. Usa un acceso demo o agrega las credenciales VITE_FIREBASE_* .')}>
-              <GoogleIcon /> Iniciar Sesión con Google
-            </button>
-            <div style={{ marginTop: 16, textAlign: 'left' }}>
-              <p style={{ color: 'var(--text-3)', fontSize: '0.74rem', marginBottom: 8, textAlign: 'center' }}>— accesos demo por rol —</p>
-              {Object.entries(ROLES).map(([key, r]) => (
-                <button
-                  key={key}
-                  className="btn-ghost"
-                  style={{ display: 'block', width: '100%', marginBottom: 8, textAlign: 'left' }}
-                  onClick={() => loginDemo(key)}
-                >
-                  <b>{key === 'admin' ? '👑' : key === 'collaborator' ? '✏️' : '👁️'} {r.label}</b>
-                  <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-3)', marginTop: 2 }}>{r.desc}</span>
-                </button>
-              ))}
+        <form onSubmit={submit} style={{ textAlign: 'left' }}>
+          {tab === 'register' && (
+            <div className="field">
+              <label>Nombre</label>
+              <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Tu nombre" />
             </div>
-          </>
-        )}
+          )}
+          <div className="field">
+            <label>Correo</label>
+            <input type="email" inputMode="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="correo@ejemplo.com" autoComplete="username" />
+          </div>
+          <div className="field">
+            <label>Contraseña</label>
+            <div className="input-wrap" style={{ position: 'relative' }}>
+              <input type={showPass ? 'text' : 'password'} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="••••••••" autoComplete={tab === 'login' ? 'current-password' : 'new-password'} />
+              <button type="button" onClick={() => setShowPass(!showPass)} style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', background: 'none' }}>{showPass ? '🙈' : '👁️'}</button>
+            </div>
+          </div>
+          <button type="submit" className="btn-primary" style={{ width: '100%' }} disabled={busy}>
+            {busy ? 'Conectando…' : tab === 'login' ? 'Ingresar al Sistema' : 'Crear cuenta'}
+          </button>
+        </form>
+
+        <button className="btn-google" style={{ marginTop: 12 }} disabled={busy}
+          onClick={() => run(loginGoogle).catch(() => {})}>
+          <GoogleIcon /> Iniciar Sesión con Google
+        </button>
+
+        <button className="btn-ghost btn-demo" onClick={() => loginDemo('admin')}>
+          Modo demo sin conexión →
+        </button>
 
         <p className="login-note">
-          Refugio Arocha · Colegio del Municipio Sucre, Miranda<br />
-          Acceso restringido al personal autorizado.
+          Los usuarios nuevos entran como <b>Regulares</b> (solo lectura) hasta que
+          un Administrador les asigne un rol.<br />
+          Refugio Arocha · Municipio Sucre, Miranda
         </p>
       </div>
     </div>

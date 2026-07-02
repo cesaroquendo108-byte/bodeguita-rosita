@@ -9,7 +9,7 @@ const badgeClass = (s) => ({
 }[s] || 'medio');
 
 export default function Requirements() {
-  const { requirements, addRequirement, updateRequirement, deleteRequirement, can, canDelete } = useArocha();
+  const { requirements, addRequirement, updateRequirement, deleteRequirement, can, canDelete, findDuplicateRequirement } = useArocha();
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -22,9 +22,15 @@ export default function Requirements() {
     return true;
   }), [requirements, parishFilter, statusFilter]);
 
+  const [dupWarn, setDupWarn] = useState(null);
   const submit = (e) => {
     e.preventDefault();
     if (!form.item.trim()) return;
+    if (!editing) {
+      const dup = findDuplicateRequirement(form.item);
+      if (dup) { setDupWarn(dup); return; }
+    }
+    setDupWarn(null);
     if (editing) updateRequirement(editing, { ...form, qty: Number(form.qty) || 1, cost: Number(form.cost) || 0 });
     else addRequirement(form);
     setForm(EMPTY); setEditing(null); setShowForm(false);
@@ -52,6 +58,15 @@ export default function Requirements() {
       {showForm && can('add') && (
         <div className="panel">
           <h3 className="panel-title">{editing ? '✏️ Editar requerimiento' : '➕ Nuevo requerimiento'}</h3>
+          {dupWarn && (
+            <div className="verify-row" style={{ borderColor: 'var(--medium-border)', background: 'var(--medium-bg)', marginBottom: 12 }}>
+              <span>⚠️</span>
+              <span className="detail" style={{ color: 'var(--medium)' }}>
+                Ya existe un requerimiento activo de <b>"{dupWarn.item}"</b> creado por {dupWarn.createdBy || 'alguien'} el {dupWarn.date} en estado: <b>{dupWarn.status}</b>. Edita ese en lugar de duplicarlo.
+              </span>
+              <button type="button" className="btn-sm btn-edit" onClick={() => setDupWarn(null)}>Entendido</button>
+            </div>
+          )}
           <form onSubmit={submit}>
             <div className="form-row">
               <div className="field" style={{ gridColumn: 'span 2' }}>

@@ -1,11 +1,14 @@
 import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { CATEGORIES, UNITS, PARISHES } from '../data/mockData';
+import { exportToCSV } from '../utils/csv';
 
 const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, parish: PARISHES[0], expiryDate: '' };
 
 export default function Inventory() {
-  const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete, hygieneDemand, addHygieneDeficitToRequirements, demographics } = useArocha();
+  const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete, canEditInventory, canMoveInventory, applyMovement, movements, hygieneDemand, addHygieneDeficitToRequirements, demographics, assets, loanAsset, returnAsset, people } = useArocha();
+  const [movForm, setMovForm] = useState({ itemId: '', type: 'Salida', qty: 1, concept: '' });
+  const [movMsg, setMovMsg] = useState('');
   const [hygieneAdded, setHygieneAdded] = useState({});
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
@@ -50,20 +53,27 @@ export default function Inventory() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">📦 Inventario de Stock Físico</h1>
+          <h1 className="page-title">📦 Inventario de Stock Físico
+            <button className="btn-ghost btn-sm" style={{ marginLeft: 10 }} onClick={() => exportToCSV(inventory.map((i) => ({ ...i, total: (Number(i.stock) * Number(i.unitCost || 0)).toFixed(2) })), [
+              { key: 'name', label: 'Insumo' }, { key: 'category', label: 'Categoría' },
+              { key: 'stock', label: 'Stock Actual' }, { key: 'goal', label: 'Meta' },
+              { key: 'unit', label: 'Unidad' }, { key: 'unitCost', label: 'Costo Unitario USD' },
+              { key: 'total', label: 'Valor Total USD' }, { key: 'parish', label: 'Parroquia' },
+            ], 'inventario-almacen')}>📥 CSV</button>
+          </h1>
           <p className="page-sub">
             Valor actual del almacén: <b style={{ color: 'var(--info)' }}>${fmt(treasury.inventoryValue)}</b> ·
             costo de faltantes: <b style={{ color: 'var(--medium)' }}>${fmt(treasury.deficitCost)}</b>
           </p>
         </div>
-        {can('add') && (
+        {canEditInventory && (
           <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
             {showForm ? '✕ Cerrar' : '+ Nuevo insumo'}
           </button>
         )}
       </div>
 
-      {showForm && can('add') && (
+      {showForm && canEditInventory && (
         <div className="panel">
           <h3 className="panel-title">{editing ? '✏️ Editar insumo' : '➕ Nuevo insumo'}</h3>
           <form onSubmit={submit}>
@@ -115,6 +125,78 @@ export default function Inventory() {
           </form>
         </div>
       )}
+
+      {canMoveInventory && (
+        <div className="panel">
+          <h3 className="panel-title">🔄 Movimiento de almacén (entrada / salida auditada)</h3>
+          {movMsg && <div className={`badge ${movMsg.startsWith('✓') ? 'adquirido' : 'critico'}`} style={{ display: 'inline-block', marginBottom: 10, textTransform: 'none', padding: 8 }}>{movMsg}</div>}
+          <form className="form-row" onSubmit={(e) => {
+            e.preventDefault();
+            const res = applyMovement(movForm);
+            setMovMsg(res.ok ? '✓ Movimiento registrado' : `⚠ ${res.error}`);
+            if (res.ok) setMovForm({ itemId: '', type: 'Salida', qty: 1, concept: '' });
+            setTimeout(() => setMovMsg(''), 4000);
+          }}>
+            <div className="field" style={{ gridColumn: 'span 2' }}>
+              <label>Insumo</label>
+              <select value={movForm.itemId} onChange={(e) => setMovForm({ ...movForm, itemId: e.target.value })} required>
+                <option value="">— elegir —</option>
+                {inventory.map((i) => <option key={i.id} value={i.id}>{i.name} ({i.stock} {i.unit})</option>)}
+              </select>
+            </div>
+            <div className="field"><label>Tipo</label>
+              <select value={movForm.type} onChange={(e) => setMovForm({ ...movForm, type: e.target.value })}>
+                <option>Salida</option><option>Entrada</option>
+              </select>
+            </div>
+            <div className="field"><label>Cantidad</label><input type="number" inputMode="numeric" min="1" value={movForm.qty} onChange={(e) => setMovForm({ ...movForm, qty: e.target.value })} /></div>
+            <div className="field" style={{ gridColumn: 'span 2' }}><label>Concepto</label><input value={movForm.concept} onChange={(e) => setMovForm({ ...movForm, concept: e.target.value })} placeholder='Ej: Consumo almuerzo del martes' required /></div>
+            <button type="submit" className="btn-primary" style={{ alignSelf: 'end' }}>Registrar</button>
+          </form>
+          {movements.length > 0 && (
+            <div className="table-wrap" style={{ marginTop: 12 }}>
+              <table className="data">
+                <thead><tr><th>Fecha</th><th>Insumo</th><th>Mov.</th><th>Cant.</th><th>Concepto</th><th>Por</th></tr></thead>
+                <tbody>
+                  {movements.slice(0, 12).map((m) => (
+                    <tr key={m.id}>
+                      <td style={{ fontSize: '0.76rem', color: 'var(--text-3)' }}>{m.date}</td>
+                      <td style={{ fontWeight: 600 }}>{m.itemName}</td>
+                      <td><span className={`badge ${m.type === 'Entrada' ? 'adquirido' : 'critico'}`}>{m.type}</span></td>
+                      <td>{m.qty}</td><td style={{ fontSize: '0.8rem' }}>{m.concept}</td><td style={{ fontSize: '0.8rem' }}>{m.by}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="panel">
+        <h3 className="panel-title">🔑 Control de Préstamos de Equipos</h3>
+        {assets.map((a) => {
+          const borrower = a.borrowedBy ? (people.find((p) => p.id === a.borrowedBy) || {}).name : null;
+          return (
+            <div className={`verify-row ${a.status === 'Disponible' ? 'ok' : ''}`} key={a.id} style={a.status !== 'Disponible' ? { borderColor: 'var(--medium-border)', background: 'var(--medium-bg)' } : {}}>
+              <span className="name">{a.name}</span>
+              {a.status === 'Disponible' ? (
+                can('asset.loan') ? (
+                  <select className="select" style={{ marginLeft: 'auto' }} value="" onChange={(e) => e.target.value && loanAsset(a.id, e.target.value)}>
+                    <option value="">Prestar a…</option>
+                    {people.filter((p) => p.presence !== 'Egresado').map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                ) : <span className="badge adquirido" style={{ marginLeft: 'auto' }}>Disponible</span>
+              ) : (
+                <>
+                  <span className="detail" style={{ marginLeft: 'auto' }}>prestado a <b>{borrower}</b> · {a.borrowedAt}</span>
+                  {can('asset.loan') && <button className="btn-sm btn-confirm" onClick={() => returnAsset(a.id)}>↩️ Registrar Devolución</button>}
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
 
       <div className="panel">
         <h3 className="panel-title">🧼 Calculadora de Consumo de Higiene (según censo: {demographics.total} personas, {demographics.toddlers} niño(s) ≤3 años)</h3>
@@ -186,7 +268,7 @@ export default function Inventory() {
                       <div className={`stock-bar ${levelClass(i)}`}><div style={{ width: `${pct}%` }} /></div>
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>
-                      {can('edit') && <button className="btn-sm btn-edit" onClick={() => startEdit(i)}>✏️</button>}{' '}
+                      {canEditInventory && <button className="btn-sm btn-edit" onClick={() => startEdit(i)}>✏️</button>}{' '}
                       {canDelete && <button className="btn-sm btn-delete" onClick={() => { if (window.confirm(`¿Eliminar "${i.name}"?`)) deleteInventoryItem(i.id); }}>🗑️</button>}
                     </td>
                   </tr>

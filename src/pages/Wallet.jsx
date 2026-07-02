@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { WALLET_CATEGORIES } from '../data/mockData';
+import { exportToCSV } from '../utils/csv';
 
 const EMPTY = { concept: '', amount: '', type: 'Ingreso', currency: 'USD', category: WALLET_CATEGORIES[0] };
 
@@ -154,7 +155,13 @@ export default function Wallet() {
       )}
 
       <div className="panel">
-        <h3 className="panel-title">🧾 Bitácora de movimientos</h3>
+        <h3 className="panel-title">🧾 Bitácora de movimientos
+          <button className="btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => exportToCSV(transactions, [
+            { key: 'date', label: 'Fecha y Hora' }, { key: 'concept', label: 'Concepto' },
+            { key: 'category', label: 'Categoría' }, { key: 'type', label: 'Tipo' },
+            { key: 'currency', label: 'Moneda' }, { key: 'amount', label: 'Monto' },
+          ], 'billetera-movimientos')}>📥 Exportar CSV</button>
+        </h3>
         <input className="search-input" placeholder="Buscar por concepto o categoría..." value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="table-wrap">
           <table className="data">
