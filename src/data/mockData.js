@@ -31,12 +31,12 @@ export const SEXES = ['Femenino', 'Masculino'];
 export const CONDITIONS = ['Ninguna', 'Hipertensión', 'Diabetes', 'Asma', 'Discapacidad motora', 'Embarazo', 'Otra'];
 
 export const ROLES = {
-  owner: { label: 'Dueña', desc: 'Control total: finanzas, censo, inventario y eliminación.' },
-  editor: { label: 'Editor', desc: 'Registra censo, inventario y donaciones. No elimina ni toca la billetera.' },
-  guest: { label: 'Invitado', desc: 'Solo lectura.' },
+  admin: { label: 'Administrador 👑', desc: 'Control total: finanzas, censo, inventario, eliminación y roles.' },
+  collaborator: { label: 'Colaborador ✏️', desc: 'Registra censo, actividades e inventario. Crea requerimientos. Sin permisos de eliminación ni finanzas.' },
+  regular: { label: 'Regular 👁️', desc: 'Solo lectura.' },
 };
 
-export const OWNER_EMAIL = 'mama@refugio.org';
+export const DEFAULT_ADMINS = ['cesaroquendo10@gmail.com', 'rosa.acosta05@gmail.com', 'mama@refugio.org'];
 
 // ---- Censo de damnificados ----
 export const mockPeople = [

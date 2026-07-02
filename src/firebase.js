@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider, signInWithPopup, signOut as fbSignOut, onAuthStateChanged } from 'firebase/auth';
-import { getFirestore, collection, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
+import { getFirestore, collection, query, where, getDocs, doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 
 /**
  * CONFIGURACION DE FIREBASE
@@ -68,4 +68,37 @@ export async function fetchAdminRole(email) {
     console.warn('No se pudo leer /admins:', err);
   }
   return null;
+}
+
+export async function getAdminsList() {
+  if (!firebaseReady || !db) return [];
+  try {
+    const snap = await getDocs(collection(db, 'admins'));
+    return snap.docs.map(doc => ({ email: doc.id, ...doc.data() }));
+  } catch (err) {
+    console.warn('No se pudo listar admins:', err);
+    return [];
+  }
+}
+
+export async function setAdminRoleInFirestore(email, role) {
+  if (!firebaseReady || !db || !email) return;
+  const e = email.toLowerCase().trim();
+  try {
+    await setDoc(doc(db, 'admins', e), { email: e, role: role });
+  } catch (err) {
+    console.error('Error guardando rol en Firestore:', err);
+    throw err;
+  }
+}
+
+export async function removeAdminFromFirestore(email) {
+  if (!firebaseReady || !db || !email) return;
+  const e = email.toLowerCase().trim();
+  try {
+    await deleteDoc(doc(db, 'admins', e));
+  } catch (err) {
+    console.error('Error eliminando rol en Firestore:', err);
+    throw err;
+  }
 }

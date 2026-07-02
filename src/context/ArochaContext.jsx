@@ -2,14 +2,14 @@ import { createContext, useContext, useState, useMemo, useCallback, useEffect } 
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import {
   ORG, mockTransactions, mockInventory, mockRequirements, mockPlanner,
-  mockPeople, mockActivities, RECIPES, HYGIENE_RATES, DAYS, MEALS, OWNER_EMAIL,
+  mockPeople, mockActivities, RECIPES, HYGIENE_RATES, DAYS, MEALS, DEFAULT_ADMINS,
 } from '../data/mockData';
-import { firebaseReady, watchAuth, signInWithGoogle, signOutGoogle, fetchAdminRole } from '../firebase';
+import {
+  firebaseReady, watchAuth, signInWithGoogle, signOutGoogle, fetchAdminRole,
+  getAdminsList, setAdminRoleInFirestore, removeAdminFromFirestore,
+} from '../firebase';
 
 const ArochaContext = createContext(null);
-
-// Fallback estatico si Firestore no responde (la fuente real es /admins)
-export const EDITOR_EMAILS = [];
 
 function nowLabel() {
   return new Date().toLocaleString('es-VE', {
@@ -19,11 +19,10 @@ function nowLabel() {
 }
 
 function roleForEmail(email) {
-  if (!email) return 'guest';
+  if (!email) return 'regular';
   const e = email.toLowerCase();
-  if (e === OWNER_EMAIL) return 'owner';
-  if (EDITOR_EMAILS.includes(e)) return 'editor';
-  return 'guest';
+  if (DEFAULT_ADMINS.includes(e)) return 'admin';
+  return 'regular';
 }
 
 const norm = (s) => String(s || '').toLowerCase()
@@ -40,45 +39,65 @@ export function ArochaProvider({ children }) {
   const [activities, setActivities] = useLocalStorage('arocha_activities', mockActivities);
   const [demoUser, setDemoUser] = useLocalStorage('arocha_demo_user', null);
   const [manualRate, setManualRate] = useLocalStorage('arocha_manual_rate', null);
+  const [localAdmins, setLocalAdmins] = useLocalStorage('arocha_admins', DEFAULT_ADMINS.map(email => ({ email, role: 'admin' })));
+  const [firestoreAdmins, setFirestoreAdmins] = useState([]);
 
   // ---- Auth + roles ----
   const [fbUser, setFbUser] = useState(null);
   const [fsRole, setFsRole] = useState(null); // rol leido de Firestore /admins
   const [authLoading, setAuthLoading] = useState(firebaseReady);
+
+  const loadAdmins = useCallback(async () => {
+    if (firebaseReady) {
+      const list = await getAdminsList();
+      setFirestoreAdmins(list);
+    }
+  }, []);
+
   useEffect(() => {
     if (!firebaseReady) return undefined;
     const unsub = watchAuth(async (u) => {
       setFbUser(u);
-      if (u?.email) setFsRole(await fetchAdminRole(u.email));
-      else setFsRole(null);
+      if (u?.email) {
+        setFsRole(await fetchAdminRole(u.email));
+        await loadAdmins();
+      } else {
+        setFsRole(null);
+      }
       setAuthLoading(false);
     });
     return unsub;
-  }, []);
+  }, [loadAdmins]);
 
   const user = firebaseReady ? fbUser : demoUser;
-  // Prioridad: rol demo elegido > rol de Firestore (/admins) > rol por email.
-  // Sesion demo antigua sin demoRole => tratar como duena (retro-compatibilidad).
-  const role = user
-    ? (user.demoRole || (user.demo ? 'owner' : null) || fsRole || roleForEmail(user.email))
-    : 'guest';
+  // Mapeamos el rol final a: admin, collaborator, regular.
+  // Es retrocompatible con 'owner', 'editor', 'guest' si estuvieran en la BD de Firebase.
+  const role = useMemo(() => {
+    if (!user) return 'regular';
+    const raw = user.demoRole || (user.demo ? 'owner' : null) || fsRole || roleForEmail(user.email);
+    const r = String(raw || 'regular').toLowerCase();
+    if (r === 'owner' || r === 'admin') return 'admin';
+    if (r === 'editor' || r === 'collaborator' || r === 'colaborador') return 'collaborator';
+    return 'regular';
+  }, [user, fsRole]);
 
   const can = useCallback((action) => {
-    if (role === 'owner') return true;
-    if (role === 'editor') return action === 'add' || action === 'edit';
+    if (role === 'admin') return true;
+    if (role === 'collaborator') return action === 'add' || action === 'edit';
     return false;
   }, [role]);
-  const canWallet = role === 'owner';
-  const canDelete = role === 'owner';
+  const canWallet = role === 'admin';
+  const canDelete = role === 'admin';
 
   const loginGoogle = useCallback(async () => {
     const u = await signInWithGoogle();
     setFbUser(u);
     if (u?.email) setFsRole(await fetchAdminRole(u.email));
   }, []);
-  const loginDemo = useCallback((demoRole = 'owner') => {
-    const names = { owner: 'Dueña del Refugio', editor: 'Personal de Apoyo', guest: 'Visitante' };
-    setDemoUser({ displayName: names[demoRole], email: demoRole === 'owner' ? OWNER_EMAIL : `${demoRole}@arocha.local`, demo: true, demoRole });
+  const loginDemo = useCallback((demoRole = 'admin') => {
+    const names = { admin: 'Administrador 👑', collaborator: 'Colaborador ✏️', regular: 'Usuario Regular 👁️' };
+    const emails = { admin: DEFAULT_ADMINS[0], collaborator: 'colaborador@arocha.local', regular: 'regular@arocha.local' };
+    setDemoUser({ displayName: names[demoRole], email: emails[demoRole], demo: true, demoRole });
   }, [setDemoUser]);
   const logout = useCallback(async () => {
     if (firebaseReady) await signOutGoogle();
@@ -391,6 +410,34 @@ export function ArochaProvider({ children }) {
     });
   }, [setActivities, setInventory]);
 
+  // ---- Administradores y Roles ----
+  const adminsList = useMemo(() => {
+    return firebaseReady ? firestoreAdmins : localAdmins;
+  }, [firestoreAdmins, localAdmins]);
+
+  const saveAdminRole = useCallback(async (email, targetRole) => {
+    const e = email.toLowerCase().trim();
+    if (firebaseReady) {
+      await setAdminRoleInFirestore(e, targetRole);
+      await loadAdmins();
+    } else {
+      setLocalAdmins(prev => {
+        const filtered = prev.filter(a => a.email !== e);
+        return [...filtered, { email: e, role: targetRole }];
+      });
+    }
+  }, [loadAdmins, setLocalAdmins]);
+
+  const removeAdminRole = useCallback(async (email) => {
+    const e = email.toLowerCase().trim();
+    if (firebaseReady) {
+      await removeAdminFromFirestore(e);
+      await loadAdmins();
+    } else {
+      setLocalAdmins(prev => prev.filter(a => a.email !== e));
+    }
+  }, [loadAdmins, setLocalAdmins]);
+
   // ---- Stats ----
   const stats = useMemo(() => ({
     walletUsd: wallet.usd,
@@ -422,6 +469,7 @@ export function ArochaProvider({ children }) {
     hygieneDemand, addHygieneDeficitToRequirements,
     expiringItems, buildWhatsAppReport,
     activities, addActivity, updateActivity, deleteActivity, consumeActivityMaterials,
+    adminsList, saveAdminRole, removeAdminRole,
     stats,
   };
 

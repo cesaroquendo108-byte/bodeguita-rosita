@@ -8,6 +8,7 @@ import Requirements from './pages/Requirements';
 import Inventory from './pages/Inventory';
 import Planner from './pages/Planner';
 import Activities from './pages/Activities';
+import Roles from './pages/Roles';
 
 export default function App() {
   const { user, authLoading, view } = useArocha();
@@ -36,6 +37,7 @@ export default function App() {
         {view === 'inventory' && <Inventory />}
         {view === 'planner' && <Planner />}
         {view === 'activities' && <Activities />}
+        {view === 'roles' && <Roles />}
       </main>
     </div>
   );

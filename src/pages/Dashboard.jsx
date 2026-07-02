@@ -9,7 +9,7 @@ export default function Dashboard() {
   const lowItems = inventory.filter((i) => Number(i.stock) < Number(i.goal) * 0.25);
   const criticalReqs = requirements.filter((r) => r.urgency === 'Crítico' && r.status !== 'Adquirido');
   const catIcon = (cat) => (CATEGORIES.find((c) => c.id === cat) || { icon: '📦' }).icon;
-  const roleLabel = { owner: '👑 Dueña', editor: '✏️ Editor', guest: '👁 Invitado' }[role];
+  const roleLabel = { admin: '👑 Administrador', collaborator: '✏️ Colaborador', regular: '👁️ Regular' }[role];
   const fmt = (n) => Number(n).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
   const copyReport = async () => {

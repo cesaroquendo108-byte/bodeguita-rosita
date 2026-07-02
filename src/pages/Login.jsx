@@ -54,7 +54,7 @@ export default function Login() {
                   style={{ display: 'block', width: '100%', marginBottom: 8, textAlign: 'left' }}
                   onClick={() => loginDemo(key)}
                 >
-                  <b>{key === 'owner' ? '👑' : key === 'editor' ? '✏️' : '👁'} {r.label}</b>
+                  <b>{key === 'admin' ? '👑' : key === 'collaborator' ? '✏️' : '👁️'} {r.label}</b>
                   <span style={{ display: 'block', fontSize: '0.72rem', color: 'var(--text-3)', marginTop: 2 }}>{r.desc}</span>
                 </button>
               ))}

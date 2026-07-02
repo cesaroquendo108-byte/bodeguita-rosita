@@ -12,7 +12,11 @@ export const NAV_ITEMS = [
 
 export default function Sidebar() {
   const { view, navigate, user, logout, role } = useArocha();
-  const roleLabel = { owner: '👑 Dueña', editor: '✏️ Editor', guest: '👁 Invitado' }[role];
+  const roleLabel = { admin: '👑 Administrador', collaborator: '✏️ Colaborador', regular: '👁️ Regular' }[role];
+
+  const filteredNavItems = role === 'admin'
+    ? [...NAV_ITEMS, { id: 'roles', label: 'Personal', ico: '🔑' }]
+    : NAV_ITEMS;
 
   return (
     <>
@@ -25,7 +29,7 @@ export default function Sidebar() {
           </div>
         </div>
         <nav className="side-nav">
-          {NAV_ITEMS.map((item) => (
+          {filteredNavItems.map((item) => (
             <button
               key={item.id}
               className={`side-link ${view === item.id ? 'active' : ''}`}
@@ -50,7 +54,7 @@ export default function Sidebar() {
       </aside>
 
       <div className="bottom-nav">
-        {NAV_ITEMS.map((item) => (
+        {filteredNavItems.map((item) => (
           <button
             key={item.id}
             className={view === item.id ? 'active' : ''}
