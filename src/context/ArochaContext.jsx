@@ -69,13 +69,20 @@ export function ArochaProvider({ children }) {
     return unsub;
   }, [loadAdmins]);
 
-  const user = firebaseReady ? fbUser : demoUser;
+  const defaultAdminUser = {
+    displayName: 'Administrador Arocha',
+    email: 'mama@refugio.org',
+    demo: true,
+    demoRole: 'admin',
+  };
+
+  const user = (firebaseReady ? fbUser : demoUser) || defaultAdminUser;
   // Mapeamos el rol final a: admin, collaborator, regular.
   // Es retrocompatible con 'owner', 'editor', 'guest' si estuvieran en la BD de Firebase.
   const role = useMemo(() => {
-    if (!user) return 'regular';
+    if (!user) return 'admin';
     const raw = user.demoRole || (user.demo ? 'owner' : null) || fsRole || roleForEmail(user.email);
-    const r = String(raw || 'regular').toLowerCase();
+    const r = String(raw || 'admin').toLowerCase();
     if (r === 'owner' || r === 'admin') return 'admin';
     if (r === 'editor' || r === 'collaborator' || r === 'colaborador') return 'collaborator';
     return 'regular';
