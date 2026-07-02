@@ -5,7 +5,8 @@ import { SEXES, CONDITIONS, PARISHES } from '../data/mockData';
 const EMPTY = { name: '', age: '', ci: '', sex: SEXES[0], condition: 'Ninguna', medication: 'Ninguna', parish: PARISHES[0] };
 
 export default function Census() {
-  const { people, demographics, addPerson, updatePerson, deletePerson, can, canDelete } = useArocha();
+  const { people, demographics, addPerson, updatePerson, deletePerson, can, canDelete, medicineStatusFor, requireMedicine } = useArocha();
+  const [required, setRequired] = useState({}); // { personId: true } medicinas ya requeridas
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -122,14 +123,34 @@ export default function Census() {
 
       {D.medicalAlerts.length > 0 && (
         <div className="panel">
-          <h3 className="panel-title">🚑 Alertas de salud</h3>
-          {D.medicalAlerts.map((p) => (
-            <div className="verify-row fail" key={p.id}>
-              <span className="name">{p.name} ({p.age} años)</span>
-              <span className="detail">{p.condition}</span>
-              <span className="missing">💊 {p.medication}</span>
-            </div>
-          ))}
+          <h3 className="panel-title">🚑 Alertas de salud (cruzadas con el inventario)</h3>
+          {D.medicalAlerts.map((p) => {
+            const st = medicineStatusFor(p);
+            const shortage = st && (!st.found || st.stock <= 0 || st.low);
+            return (
+              <div className={`verify-row ${shortage ? 'fail' : 'ok'}`} key={p.id} style={{ flexWrap: 'wrap' }}>
+                <span className="name">{p.name} ({p.age} años)</span>
+                <span className="detail">{p.condition} · 💊 {p.medication}</span>
+                {st && (
+                  st.found && st.stock > 0 && !st.low
+                    ? <span className="badge adquirido" style={{ textTransform: 'none' }}>✓ En stock ({st.stock} {st.unit})</span>
+                    : <span className="missing">⚠ {st.label}{st.found ? ` (${st.stock})` : ''}</span>
+                )}
+                {shortage && can('add') && (
+                  required[p.id]
+                    ? <span className="badge adquirido" style={{ textTransform: 'none' }}>✓ Requerido</span>
+                    : (
+                      <button
+                        className="btn-sm btn-edit"
+                        onClick={() => { requireMedicine(p.medication); setRequired((prev) => ({ ...prev, [p.id]: true })); }}
+                      >
+                        ➕ Requerir {p.medication.split(' ')[0]}
+                      </button>
+                    )
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 

@@ -3,9 +3,15 @@ import { useArocha } from '../context/ArochaContext';
 import { DAYS, MEALS, RECIPES } from '../data/mockData';
 
 export default function Planner() {
-  const { planner, setMeal, verifyWeeklySupply, demographics, can } = useArocha();
+  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can } = useArocha();
   const [editingCell, setEditingCell] = useState(null); // { day, meal }
   const [report, setReport] = useState(null);
+  const [generated, setGenerated] = useState(0);
+
+  const generateRequirements = () => {
+    const created = createRequirementsFromReport(report);
+    setGenerated(created);
+  };
 
   const totalPeople = Math.max(1, demographics.total);
   const recipeById = (id) => RECIPES.find((r) => r.id === id);
@@ -16,7 +22,7 @@ export default function Planner() {
     setReport(null);
   };
 
-  const runVerify = () => setReport(verifyWeeklySupply());
+  const runVerify = () => { setReport(verifyWeeklySupply()); setGenerated(0); };
 
   return (
     <>
@@ -51,9 +57,22 @@ export default function Planner() {
                 </div>
               ))}
               {report.some((r) => !r.ok) && (
-                <p style={{ color: 'var(--critical)', fontSize: '0.84rem', marginTop: 10 }}>
-                  ⚠ Con el stock actual NO se llega al fin de semana. Adquiere los faltantes o ajusta el menú.
-                </p>
+                <div style={{ marginTop: 12, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                  <p style={{ color: 'var(--critical)', fontSize: '0.84rem', flex: 1, minWidth: 220 }}>
+                    ⚠ Con el stock actual NO se llega al fin de semana. Adquiere los faltantes o ajusta el menú.
+                  </p>
+                  {can('add') && (
+                    generated > 0 ? (
+                      <span className="badge adquirido" style={{ textTransform: 'none', padding: '8px 14px' }}>
+                        ✓ {generated} requerimiento(s) agregados con éxito
+                      </span>
+                    ) : (
+                      <button className="btn-primary" onClick={generateRequirements}>
+                        🛒 Generar Requerimientos Faltantes
+                      </button>
+                    )
+                  )}
+                </div>
               )}
             </>
           )}

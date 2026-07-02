@@ -57,8 +57,8 @@ export const mockInventory = [
   { id: 'i3', orgId: 'arocha-1', name: 'Cloro concentrado 1L', category: 'Higiene', unit: 'litros', stock: 2, goal: 15, unitCost: 1.2, gramsPerUnit: 0, parish: 'Petare' },
   { id: 'i4', orgId: 'arocha-1', name: 'Colchonetas individuales', category: 'Colchonetas', unit: 'unidades', stock: 15, goal: 30, unitCost: 20, gramsPerUnit: 0, parish: 'Petare' },
   { id: 'i5', orgId: 'arocha-1', name: 'Harina PAN 1kg', category: 'Alimentos', unit: 'paquetes', stock: 25, goal: 120, unitCost: 1.1, gramsPerUnit: 1000, parish: 'Petare' },
-  { id: 'i6', orgId: 'arocha-1', name: 'Atún en lata', category: 'Alimentos', unit: 'latas', stock: 30, goal: 150, unitCost: 1.3, gramsPerUnit: 140, parish: 'Petare' },
-  { id: 'i7', orgId: 'arocha-1', name: 'Sardinas en lata', category: 'Alimentos', unit: 'latas', stock: 12, goal: 100, unitCost: 1, gramsPerUnit: 120, parish: 'Petare' },
+  { id: 'i6', orgId: 'arocha-1', name: 'Atún en lata', category: 'Alimentos', unit: 'latas', stock: 30, goal: 150, unitCost: 1.3, gramsPerUnit: 140, parish: 'Petare', expiryDate: '2026-07-12' },
+  { id: 'i7', orgId: 'arocha-1', name: 'Sardinas en lata', category: 'Alimentos', unit: 'latas', stock: 12, goal: 100, unitCost: 1, gramsPerUnit: 120, parish: 'Petare', expiryDate: '2026-09-30' },
   { id: 'i8', orgId: 'arocha-1', name: 'Arroz 1kg', category: 'Alimentos', unit: 'paquetes', stock: 20, goal: 100, unitCost: 1, gramsPerUnit: 1000, parish: 'Petare' },
   { id: 'i9', orgId: 'arocha-1', name: 'Lentejas', category: 'Alimentos', unit: 'paquetes', stock: 4, goal: 60, unitCost: 1.4, gramsPerUnit: 500, parish: 'La Dolorita' },
   { id: 'i10', orgId: 'arocha-1', name: 'Pasta 1kg', category: 'Alimentos', unit: 'paquetes', stock: 18, goal: 80, unitCost: 0.9, gramsPerUnit: 1000, parish: 'Petare' },
@@ -68,7 +68,7 @@ export const mockInventory = [
   { id: 'i14', orgId: 'arocha-1', name: 'Aceite vegetal', category: 'Alimentos', unit: 'litros', stock: 3, goal: 20, unitCost: 2.5, gramsPerUnit: 1000, parish: 'Petare' },
   { id: 'i15', orgId: 'arocha-1', name: 'Mantequilla', category: 'Alimentos', unit: 'unidades', stock: 2, goal: 15, unitCost: 2, gramsPerUnit: 500, parish: 'Petare' },
   { id: 'i16', orgId: 'arocha-1', name: 'Sal', category: 'Alimentos', unit: 'kg', stock: 4, goal: 10, unitCost: 0.5, gramsPerUnit: 1000, parish: 'Petare' },
-  { id: 'i17', orgId: 'arocha-1', name: 'Paracetamol 500mg', category: 'Medicinas', unit: 'cajas', stock: 2, goal: 20, unitCost: 3, gramsPerUnit: 0, parish: 'Leoncio Martínez' },
+  { id: 'i17', orgId: 'arocha-1', name: 'Paracetamol 500mg', category: 'Medicinas', unit: 'cajas', stock: 2, goal: 20, unitCost: 3, gramsPerUnit: 0, parish: 'Leoncio Martínez', expiryDate: '2026-07-08' },
   { id: 'i18', orgId: 'arocha-1', name: 'Nebulizadores', category: 'Insumos médicos', unit: 'unidades', stock: 1, goal: 4, unitCost: 25, gramsPerUnit: 0, parish: 'Leoncio Martínez' },
   { id: 'i19', orgId: 'arocha-1', name: 'Pañales (paquete)', category: 'Higiene', unit: 'paquetes', stock: 6, goal: 40, unitCost: 6, gramsPerUnit: 0, parish: 'Petare' },
   { id: 'i20', orgId: 'arocha-1', name: 'Jabón líquido 1L', category: 'Higiene', unit: 'litros', stock: 4, goal: 20, unitCost: 2, gramsPerUnit: 0, parish: 'Petare' },
@@ -102,6 +102,15 @@ export const mockPlanner = {
   'Lunes|Almuerzo': { recipeId: 'rec2' },
   'Martes|Desayuno': { recipeId: 'rec1' },
 };
+
+// ---- Tasas de consumo de aseo (calculadora demografica) ----
+// per: 'people' => qtyPerWeek por cada `people` personas; 'toddler' => por nino <=3
+export const HYGIENE_RATES = [
+  { item: 'Bolsas de basura negras (paq. x10)', per: 'people', people: 15, qtyPerWeek: 1, rule: '1 paquete / 15 personas / semana' },
+  { item: 'Cloro concentrado 1L', per: 'people', people: 8, qtyPerWeek: 1, rule: '1 litro / 8 personas / semana' },
+  { item: 'Jabón líquido 1L', per: 'people', people: 12, qtyPerWeek: 1, rule: '1 litro / 12 personas / semana' },
+  { item: 'Pañales (paquete)', per: 'toddler', qtyPerWeek: 1, rule: '1 paquete / semana por niño ≤ 3 años' },
+];
 
 // ---- Actividades recreativas ----
 export const mockActivities = [

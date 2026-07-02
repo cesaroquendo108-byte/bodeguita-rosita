@@ -2,10 +2,11 @@ import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { CATEGORIES, UNITS, PARISHES } from '../data/mockData';
 
-const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, parish: PARISHES[0] };
+const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, parish: PARISHES[0], expiryDate: '' };
 
 export default function Inventory() {
-  const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete } = useArocha();
+  const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete, hygieneDemand, addHygieneDeficitToRequirements, demographics } = useArocha();
+  const [hygieneAdded, setHygieneAdded] = useState({});
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
@@ -31,7 +32,7 @@ export default function Inventory() {
 
   const startEdit = (i) => {
     setEditing(i.id);
-    setForm({ name: i.name, category: i.category, unit: i.unit, stock: i.stock, goal: i.goal, unitCost: i.unitCost || 0, gramsPerUnit: i.gramsPerUnit || 0, parish: i.parish });
+    setForm({ name: i.name, category: i.category, unit: i.unit, stock: i.stock, goal: i.goal, unitCost: i.unitCost || 0, gramsPerUnit: i.gramsPerUnit || 0, parish: i.parish, expiryDate: i.expiryDate || '' });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -105,11 +106,52 @@ export default function Inventory() {
                   {PARISHES.map((p) => <option key={p}>{p}</option>)}
                 </select>
               </div>
+              <div className="field">
+                <label>Fecha de vencimiento (opcional)</label>
+                <input type="date" value={form.expiryDate} onChange={(e) => setForm({ ...form, expiryDate: e.target.value })} />
+              </div>
             </div>
             <button type="submit" className="btn-primary">{editing ? 'Guardar cambios' : 'Agregar al inventario'}</button>
           </form>
         </div>
       )}
+
+      <div className="panel">
+        <h3 className="panel-title">🧼 Calculadora de Consumo de Higiene (según censo: {demographics.total} personas, {demographics.toddlers} niño(s) ≤3 años)</h3>
+        <div className="table-wrap">
+          <table className="data">
+            <thead>
+              <tr><th>Insumo de aseo</th><th>Regla</th><th>Demanda semanal</th><th>Stock actual</th><th>Estado</th><th /></tr>
+            </thead>
+            <tbody>
+              {hygieneDemand.map((h) => (
+                <tr key={h.item}>
+                  <td style={{ fontWeight: 600 }}>{h.item}</td>
+                  <td style={{ color: 'var(--text-3)', fontSize: '0.76rem' }}>{h.rule}</td>
+                  <td><b>{h.demand}</b> {h.unit}</td>
+                  <td>{h.registered ? `${h.stock} ${h.unit}` : 'no registrado'}</td>
+                  <td>
+                    {h.ok
+                      ? <span className="badge adquirido">✓ Abastecido</span>
+                      : <span className="badge critico">Deficitario (−{h.deficit})</span>}
+                  </td>
+                  <td>
+                    {!h.ok && can('add') && (
+                      hygieneAdded[h.item]
+                        ? <span className="badge adquirido" style={{ textTransform: 'none' }}>✓ Requerido</span>
+                        : (
+                          <button className="btn-sm btn-edit" onClick={() => { addHygieneDeficitToRequirements(h); setHygieneAdded((prev) => ({ ...prev, [h.item]: true })); }}>
+                            🛒 Requerir {h.deficit}
+                          </button>
+                        )
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
 
       <div className="panel">
         <div className="field" style={{ maxWidth: 260, marginBottom: 14 }}>

@@ -1,13 +1,26 @@
+import { useState } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { CATEGORIES, RECIPES } from '../data/mockData';
 
 export default function Dashboard() {
-  const { org, stats, inventory, requirements, planner, demographics, navigate, role } = useArocha();
+  const { org, stats, inventory, requirements, planner, demographics, navigate, role, rates, expiringItems, buildWhatsAppReport } = useArocha();
+  const [copied, setCopied] = useState(false);
 
   const lowItems = inventory.filter((i) => Number(i.stock) < Number(i.goal) * 0.25);
   const criticalReqs = requirements.filter((r) => r.urgency === 'Crítico' && r.status !== 'Adquirido');
   const catIcon = (cat) => (CATEGORIES.find((c) => c.id === cat) || { icon: '📦' }).icon;
   const roleLabel = { owner: '👑 Dueña', editor: '✏️ Editor', guest: '👁 Invitado' }[role];
+  const fmt = (n) => Number(n).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+
+  const copyReport = async () => {
+    try {
+      await navigator.clipboard.writeText(buildWhatsAppReport());
+      setCopied(true);
+      setTimeout(() => setCopied(false), 3500);
+    } catch {
+      window.prompt('Copia el reporte manualmente:', buildWhatsAppReport());
+    }
+  };
 
   return (
     <>
@@ -17,7 +30,16 @@ export default function Dashboard() {
           <div className="org-chip">
             🏫 <b>{org.name}</b> · {org.location} {org.verified && <span className="ver">· ✓ Verificado</span>} · {roleLabel}
           </div>
+          {rates?.rate && (
+            <div className="org-chip" style={{ marginLeft: 8 }}>
+              💱 Tasa BCV: <b>Bs. {fmt(rates.rate)}</b> / USD
+              <span style={{ color: 'var(--text-3)', fontSize: '0.72rem' }}>({rates.date} · {rates.source})</span>
+            </div>
+          )}
         </div>
+        <button className="btn-primary" onClick={copyReport}>
+          {copied ? '✓ Reporte copiado, listo para WhatsApp' : '📋 Copiar Reporte WhatsApp'}
+        </button>
       </div>
 
       <div className="stats-grid">
@@ -50,6 +72,25 @@ export default function Dashboard() {
           <div className="extra">{stats.activities} actividad(es) recreativa(s)</div>
         </div>
       </div>
+
+      {expiringItems.length > 0 && (
+        <div className="panel" style={{ borderColor: 'var(--medium-border)' }}>
+          <h3 className="panel-title">⚠️ Insumos próximos a vencer (15 días)</h3>
+          {expiringItems.map((i) => (
+            <div className={`verify-row ${i.expired ? 'fail' : ''}`} key={i.id} style={!i.expired ? { borderColor: 'var(--medium-border)', background: 'var(--medium-bg)' } : {}}>
+              <span>{catIcon(i.category)}</span>
+              <span className="name">{i.name}</span>
+              <span className="detail">{i.stock} {i.unit} en almacén</span>
+              <span className="missing" style={{ color: i.expired ? 'var(--critical)' : 'var(--medium)' }}>
+                {i.expired ? `VENCIDO (${i.expiryDate})` : `vence ${i.expiryDate} · ${i.daysLeft} día(s)`}
+              </span>
+            </div>
+          ))}
+          <p style={{ color: 'var(--text-3)', fontSize: '0.78rem', marginTop: 8 }}>
+            💡 Prioriza estos insumos en el menú semanal antes de que se pierdan.
+          </p>
+        </div>
+      )}
 
       <div className="panel-grid">
         <div className="panel">

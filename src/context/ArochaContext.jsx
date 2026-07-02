@@ -2,13 +2,13 @@ import { createContext, useContext, useState, useMemo, useCallback, useEffect } 
 import { useLocalStorage } from '../hooks/useLocalStorage';
 import {
   ORG, mockTransactions, mockInventory, mockRequirements, mockPlanner,
-  mockPeople, mockActivities, RECIPES, DAYS, MEALS, OWNER_EMAIL,
+  mockPeople, mockActivities, RECIPES, HYGIENE_RATES, DAYS, MEALS, OWNER_EMAIL,
 } from '../data/mockData';
-import { firebaseReady, watchAuth, signInWithGoogle, signOutGoogle } from '../firebase';
+import { firebaseReady, watchAuth, signInWithGoogle, signOutGoogle, fetchAdminRole } from '../firebase';
 
 const ArochaContext = createContext(null);
 
-// Correos del personal con rol Editor (ademas de la duena)
+// Fallback estatico si Firestore no responde (la fuente real es /admins)
 export const EDITOR_EMAILS = [];
 
 function nowLabel() {
@@ -26,6 +26,10 @@ function roleForEmail(email) {
   return 'guest';
 }
 
+const norm = (s) => String(s || '').toLowerCase()
+  .replace(/[áàâä]/g, 'a').replace(/[éèêë]/g, 'e').replace(/[íìîï]/g, 'i')
+  .replace(/[óòôö]/g, 'o').replace(/[úùûü]/g, 'u').replace(/ñ/g, 'n').trim();
+
 export function ArochaProvider({ children }) {
   // ---- Datos (todo asociado a orgId "arocha-1") ----
   const [transactions, setTransactions] = useLocalStorage('arocha_wallet', mockTransactions);
@@ -35,19 +39,30 @@ export function ArochaProvider({ children }) {
   const [people, setPeople] = useLocalStorage('arocha_people', mockPeople);
   const [activities, setActivities] = useLocalStorage('arocha_activities', mockActivities);
   const [demoUser, setDemoUser] = useLocalStorage('arocha_demo_user', null);
+  const [manualRate, setManualRate] = useLocalStorage('arocha_manual_rate', null);
 
   // ---- Auth + roles ----
   const [fbUser, setFbUser] = useState(null);
+  const [fsRole, setFsRole] = useState(null); // rol leido de Firestore /admins
   const [authLoading, setAuthLoading] = useState(firebaseReady);
   useEffect(() => {
     if (!firebaseReady) return undefined;
-    const unsub = watchAuth((u) => { setFbUser(u); setAuthLoading(false); });
+    const unsub = watchAuth(async (u) => {
+      setFbUser(u);
+      if (u?.email) setFsRole(await fetchAdminRole(u.email));
+      else setFsRole(null);
+      setAuthLoading(false);
+    });
     return unsub;
   }, []);
-  const user = firebaseReady ? fbUser : demoUser;
-  const role = user ? (user.demoRole || roleForEmail(user.email)) : 'guest';
 
-  // Permisos: owner todo; editor registra pero no elimina ni toca billetera; guest lee.
+  const user = firebaseReady ? fbUser : demoUser;
+  // Prioridad: rol demo elegido > rol de Firestore (/admins) > rol por email.
+  // Sesion demo antigua sin demoRole => tratar como duena (retro-compatibilidad).
+  const role = user
+    ? (user.demoRole || (user.demo ? 'owner' : null) || fsRole || roleForEmail(user.email))
+    : 'guest';
+
   const can = useCallback((action) => {
     if (role === 'owner') return true;
     if (role === 'editor') return action === 'add' || action === 'edit';
@@ -59,6 +74,7 @@ export function ArochaProvider({ children }) {
   const loginGoogle = useCallback(async () => {
     const u = await signInWithGoogle();
     setFbUser(u);
+    if (u?.email) setFsRole(await fetchAdminRole(u.email));
   }, []);
   const loginDemo = useCallback((demoRole = 'owner') => {
     const names = { owner: 'Dueña del Refugio', editor: 'Personal de Apoyo', guest: 'Visitante' };
@@ -68,7 +84,37 @@ export function ArochaProvider({ children }) {
     if (firebaseReady) await signOutGoogle();
     setDemoUser(null);
     setFbUser(null);
+    setFsRole(null);
   }, [setDemoUser]);
+
+  // ---- Tasa cambiaria (API Finve via proxy /api/rates) ----
+  const [rates, setRates] = useState(null);
+  useEffect(() => {
+    let alive = true;
+    const load = async () => {
+      try {
+        const r = await fetch('/api/rates');
+        if (!r.ok) throw new Error('proxy no disponible');
+        const data = await r.json();
+        if (alive && data.rate) setRates({ ...data, manual: false });
+      } catch {
+        if (alive) {
+          setRates(manualRate
+            ? { rate: manualRate.rate, date: manualRate.date, source: 'Tasa manual', manual: true }
+            : { rate: 639.7, date: '2026-07-02', source: 'BCV (referencial)', manual: true });
+        }
+      }
+    };
+    load();
+    const t = setInterval(load, 30 * 60 * 1000);
+    return () => { alive = false; clearInterval(t); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const setManualExchangeRate = useCallback((rate) => {
+    const entry = { rate: Number(rate), date: new Date().toISOString().slice(0, 10) };
+    setManualRate(entry);
+    setRates({ rate: entry.rate, date: entry.date, source: 'Tasa manual', manual: true });
+  }, [setManualRate]);
 
   // ---- Navegacion ----
   const [view, setView] = useState('dashboard');
@@ -88,16 +134,17 @@ export function ArochaProvider({ children }) {
   const demographics = useMemo(() => {
     const total = people.length;
     const kids = people.filter((p) => p.age <= 12).length;
+    const toddlers = people.filter((p) => p.age <= 3).length;
     const teens = people.filter((p) => p.age >= 13 && p.age <= 17).length;
     const adults = people.filter((p) => p.age >= 18 && p.age <= 59).length;
     const seniors = people.filter((p) => p.age >= 60).length;
     const female = people.filter((p) => p.sex === 'Femenino').length;
     const male = people.filter((p) => p.sex === 'Masculino').length;
     const medicalAlerts = people.filter((p) => p.medication && !/^(ninguna|ninguno|no|—|-)?$/i.test(p.medication.trim()));
-    return { total, kids, teens, adults, seniors, female, male, medicalAlerts };
+    return { total, kids, toddlers, teens, adults, seniors, female, male, medicalAlerts };
   }, [people]);
 
-  // ---- Billetera ----
+  // ---- Billetera + tesoreria ----
   const wallet = useMemo(() => {
     const sum = (currency, type) => transactions
       .filter((t) => t.currency === currency && t.type === type)
@@ -107,13 +154,14 @@ export function ArochaProvider({ children }) {
     return { usd: usdIn - usdOut, bs: bsIn - bsOut, income: { usd: usdIn, bs: bsIn }, expense: { usd: usdOut, bs: bsOut } };
   }, [transactions]);
 
-  // Tesoreria: valor del inventario, costo del deficit y brecha de donacion
   const treasury = useMemo(() => {
     const inventoryValue = inventory.reduce((s, i) => s + Number(i.stock || 0) * Number(i.unitCost || 0), 0);
     const deficitCost = inventory.reduce((s, i) => s + Math.max(0, Number(i.goal || 0) - Number(i.stock || 0)) * Number(i.unitCost || 0), 0);
-    const donationGap = Math.max(0, deficitCost - Math.max(0, wallet.usd));
-    return { inventoryValue, deficitCost, donationGap };
-  }, [inventory, wallet.usd]);
+    const rate = rates?.rate || 0;
+    const totalUsdEquivalent = wallet.usd + (rate > 0 ? wallet.bs / rate : 0);
+    const donationGap = Math.max(0, deficitCost - Math.max(0, totalUsdEquivalent));
+    return { inventoryValue, deficitCost, donationGap, totalUsdEquivalent };
+  }, [inventory, wallet, rates]);
 
   const addTransaction = useCallback((tx) => {
     setTransactions((prev) => [
@@ -143,7 +191,7 @@ export function ArochaProvider({ children }) {
   // ---- Requerimientos ----
   const addRequirement = useCallback((req) => {
     setRequirements((prev) => [{
-      ...req, id: `r${Date.now()}`, orgId: ORG.id,
+      ...req, id: `r${Date.now()}${Math.floor(Math.random() * 1000)}`, orgId: ORG.id,
       qty: Number(req.qty) || 1, cost: Number(req.cost) || 0, date: nowLabel().split(',')[0],
     }, ...prev]);
   }, [setRequirements]);
@@ -154,7 +202,7 @@ export function ArochaProvider({ children }) {
     setRequirements((prev) => prev.filter((r) => r.id !== id));
   }, [setRequirements]);
 
-  // ---- Planificador (recetas por censo) ----
+  // ---- Planificador ----
   const setMeal = useCallback((day, meal, recipeId) => {
     setPlanner((prev) => {
       const key = `${day}|${meal}`;
@@ -165,14 +213,9 @@ export function ArochaProvider({ children }) {
     });
   }, [setPlanner]);
 
-  /**
-   * Verificador de abastecimiento semanal:
-   * gramos por persona x total del censo x veces planificada la receta,
-   * convertidos a unidades de inventario via gramsPerUnit.
-   */
   const verifyWeeklySupply = useCallback(() => {
     const totalPeople = Math.max(1, people.length);
-    const gramsNeeded = {}; // nombre -> gramos totales
+    const gramsNeeded = {};
     Object.values(planner).forEach((cell) => {
       const recipe = RECIPES.find((r) => r.id === cell.recipeId);
       if (!recipe) return;
@@ -181,20 +224,150 @@ export function ArochaProvider({ children }) {
       });
     });
     return Object.entries(gramsNeeded).map(([name, grams]) => {
-      const item = inventory.find((i) => i.name.trim().toLowerCase() === name.trim().toLowerCase());
+      const item = inventory.find((i) => norm(i.name) === norm(name));
       const gpu = item && Number(item.gramsPerUnit) > 0 ? Number(item.gramsPerUnit) : 0;
       const unitsNeeded = gpu ? Math.ceil(grams / gpu) : null;
       const stock = item ? Number(item.stock) : 0;
       const ok = Boolean(item) && (unitsNeeded === null ? true : stock >= unitsNeeded);
       return {
         name, grams, unitsNeeded, stock,
-        unit: item ? item.unit : '',
+        unit: item ? item.unit : 'unidades',
+        unitCost: item ? Number(item.unitCost) || 0 : 0,
         inInventory: Boolean(item),
-        missingUnits: item && unitsNeeded !== null ? Math.max(0, unitsNeeded - stock) : null,
+        missingUnits: item && unitsNeeded !== null ? Math.max(0, unitsNeeded - stock) : (item ? null : 1),
         ok: Boolean(item) && ok,
       };
     });
   }, [planner, inventory, people.length]);
+
+  /** 🛒 Crea requerimientos automaticos por cada faltante del reporte semanal. */
+  const createRequirementsFromReport = useCallback((report) => {
+    let created = 0;
+    report.forEach((r) => {
+      if (r.ok) return;
+      const qty = r.missingUnits && r.missingUnits > 0 ? r.missingUnits : 1;
+      addRequirement({
+        item: r.name,
+        qty,
+        cost: Number((qty * (r.unitCost || 0)).toFixed(2)),
+        urgency: 'Crítico',
+        parish: 'Petare',
+        status: 'Pendiente',
+      });
+      created += 1;
+    });
+    return created;
+  }, [addRequirement]);
+
+  // ---- Censo medico <-> inventario de medicinas ----
+  /** Estado del stock de la medicina que necesita una persona. */
+  const medicineStatusFor = useCallback((person) => {
+    const med = norm(person.medication);
+    if (!med || ['ninguna', 'ninguno', 'no', '', '—', '-'].includes(med)) return null;
+    // match difuso: el nombre del item contiene la 1ra palabra de la medicina o viceversa
+    const firstWord = med.split(/\s+/)[0];
+    const item = inventory.find((i) => {
+      const n = norm(i.name);
+      return n.includes(firstWord) || med.includes(n.split(/\s+/)[0]);
+    });
+    if (!item) return { found: false, stock: 0, label: 'No registrado en almacén' };
+    const low = Number(item.stock) <= 0 || Number(item.stock) < Number(item.goal) * 0.25;
+    return { found: true, stock: Number(item.stock), unit: item.unit, low, label: Number(item.stock) <= 0 ? 'Agotado en almacén' : (low ? 'Stock bajo' : 'En stock') };
+  }, [inventory]);
+
+  /** ➕ Requerimiento critico rapido de una medicina (10 unidades). */
+  const requireMedicine = useCallback((medicationName) => {
+    addRequirement({
+      item: medicationName,
+      qty: 10,
+      cost: 0,
+      urgency: 'Crítico',
+      parish: 'Petare',
+      status: 'Pendiente',
+    });
+  }, [addRequirement]);
+
+  // ---- Calculadora demografica de aseo ----
+  const hygieneDemand = useMemo(() => {
+    const totalPeople = demographics.total;
+    return HYGIENE_RATES.map((h) => {
+      let demand;
+      if (h.per === 'toddler') demand = Math.ceil(demographics.toddlers * h.qtyPerWeek);
+      else demand = Math.ceil((totalPeople / h.people) * h.qtyPerWeek);
+      demand = Math.max(h.per === 'toddler' && demographics.toddlers === 0 ? 0 : demand, demographics.toddlers === 0 && h.per === 'toddler' ? 0 : demand);
+      const item = inventory.find((i) => norm(i.name) === norm(h.item));
+      const stock = item ? Number(item.stock) : 0;
+      const deficit = Math.max(0, demand - stock);
+      return {
+        item: h.item, rule: h.rule, demand, stock,
+        unit: item ? item.unit : 'unidades',
+        unitCost: item ? Number(item.unitCost) || 0 : 0,
+        registered: Boolean(item),
+        ok: deficit === 0,
+        deficit,
+      };
+    });
+  }, [inventory, demographics]);
+
+  const addHygieneDeficitToRequirements = useCallback((row) => {
+    addRequirement({
+      item: row.item,
+      qty: row.deficit,
+      cost: Number((row.deficit * (row.unitCost || 0)).toFixed(2)),
+      urgency: 'Alto',
+      parish: 'Petare',
+      status: 'Pendiente',
+    });
+  }, [addRequirement]);
+
+  // ---- Vencimientos (proximos 15 dias) ----
+  const expiringItems = useMemo(() => {
+    const today = new Date();
+    const limit = new Date(today.getTime() + 15 * 24 * 3600 * 1000);
+    return inventory
+      .filter((i) => i.expiryDate)
+      .map((i) => ({ ...i, expiry: new Date(`${i.expiryDate}T12:00:00`) }))
+      .filter((i) => !Number.isNaN(i.expiry.getTime()) && i.expiry <= limit)
+      .sort((a, b) => a.expiry - b.expiry)
+      .map((i) => ({
+        ...i,
+        expired: i.expiry < today,
+        daysLeft: Math.ceil((i.expiry - today) / (24 * 3600 * 1000)),
+      }));
+  }, [inventory]);
+
+  // ---- Reporte WhatsApp ----
+  const buildWhatsAppReport = useCallback(() => {
+    const D = demographics;
+    const low = inventory.filter((i) => Number(i.stock) < Number(i.goal) * 0.25);
+    const missingMeds = D.medicalAlerts
+      .map((p) => ({ p, st: medicineStatusFor(p) }))
+      .filter(({ st }) => st && (st.stock <= 0 || !st.found));
+    const fmt = (n) => Number(n).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const lines = [
+      '🏫 *REFUGIO AROCHA - REPORTE DE SITUACIÓN*',
+      '📍 Municipio Sucre, Miranda (Caracas)',
+      `📅 ${nowLabel()}`,
+      '',
+      '🧑‍🤝‍🧑 *CENSO DE DAMNIFICADOS:*',
+      `- Total alojados: ${D.total} personas (${D.kids} niños, ${D.medicalAlerts.length} alertas médicas activas).`,
+      '',
+      '💰 *BILLETERA Y CAPITAL:*',
+      `- Saldo de Caja: $${fmt(wallet.usd)} USD / Bs. ${fmt(wallet.bs)}`,
+      rates?.rate ? `- Tasa BCV: Bs. ${fmt(rates.rate)} por USD (${rates.date})` : null,
+      `- Déficit para metas de insumos: ${treasury.donationGap > 0 ? `$${fmt(treasury.donationGap)} pendiente por donar` : 'cubierto ✅'}`,
+      '',
+      '🚨 *INSUMOS CRÍTICOS EN ALERTA (STOCK BAJO):*',
+      ...(low.length ? low.map((i) => `- ${i.name}: ${i.stock}/${i.goal} ${i.unit}`) : ['- Sin alertas ✅']),
+      '',
+      '💊 *MEDICINAS FALTANTES PARA PACIENTES:*',
+      ...(missingMeds.length ? missingMeds.map(({ p }) => `- ${p.medication} (${p.name})`) : ['- Cobertura completa ✅']),
+      '',
+      '🍽️ *MENÚ SEMANAL:*',
+      `- Comidas planificadas: ${Object.keys(planner).length} / ${DAYS.length * MEALS.length} comidas.`,
+    ].filter((l) => l !== null);
+    return lines.join('\n');
+  }, [demographics, inventory, wallet, treasury, planner, rates, medicineStatusFor]);
 
   // ---- Actividades recreativas ----
   const addActivity = useCallback((a) => {
@@ -206,20 +379,19 @@ export function ArochaProvider({ children }) {
   const deleteActivity = useCallback((id) => {
     setActivities((prev) => prev.filter((a) => a.id !== id));
   }, [setActivities]);
-  /** Descuenta del inventario los materiales de una actividad (una sola vez). */
   const consumeActivityMaterials = useCallback((id) => {
     setActivities((prev) => {
       const act = prev.find((a) => a.id === id);
       if (!act || act.consumed || !(act.materials || []).length) return prev;
       setInventory((inv) => inv.map((i) => {
-        const m = act.materials.find((x) => x.name.trim().toLowerCase() === i.name.trim().toLowerCase());
+        const m = act.materials.find((x) => norm(x.name) === norm(i.name));
         return m ? { ...i, stock: Math.max(0, Number(i.stock) - Number(m.qty || 0)) } : i;
       }));
       return prev.map((a) => (a.id === id ? { ...a, consumed: true } : a));
     });
   }, [setActivities, setInventory]);
 
-  // ---- Stats globales ----
+  // ---- Stats ----
   const stats = useMemo(() => ({
     walletUsd: wallet.usd,
     walletBs: wallet.bs,
@@ -232,18 +404,23 @@ export function ArochaProvider({ children }) {
     totalSlots: DAYS.length * MEALS.length,
     activities: activities.length,
     donationGap: treasury.donationGap,
-  }), [wallet, demographics, requirements, inventory, planner, activities, treasury]);
+    expiring: expiringItems.length,
+  }), [wallet, demographics, requirements, inventory, planner, activities, treasury, expiringItems]);
 
   const value = {
     org: ORG,
     user, role, can, canWallet, canDelete,
     authLoading, firebaseReady, loginGoogle, loginDemo, logout,
     view, navigate,
+    rates, setManualExchangeRate,
     transactions, wallet, treasury, addTransaction, deleteTransaction,
     inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem,
     requirements, addRequirement, updateRequirement, deleteRequirement,
-    planner, setMeal, verifyWeeklySupply,
+    planner, setMeal, verifyWeeklySupply, createRequirementsFromReport,
     people, demographics, addPerson, updatePerson, deletePerson,
+    medicineStatusFor, requireMedicine,
+    hygieneDemand, addHygieneDeficitToRequirements,
+    expiringItems, buildWhatsAppReport,
     activities, addActivity, updateActivity, deleteActivity, consumeActivityMaterials,
     stats,
   };

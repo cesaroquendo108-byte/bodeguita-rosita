@@ -5,10 +5,12 @@ import { WALLET_CATEGORIES } from '../data/mockData';
 const EMPTY = { concept: '', amount: '', type: 'Ingreso', currency: 'USD', category: WALLET_CATEGORIES[0] };
 
 export default function Wallet() {
-  const { wallet, treasury, transactions, addTransaction, deleteTransaction, canWallet } = useArocha();
+  const { wallet, treasury, transactions, addTransaction, deleteTransaction, canWallet, rates, setManualExchangeRate } = useArocha();
   const [form, setForm] = useState(EMPTY);
   const [query, setQuery] = useState('');
   const [error, setError] = useState('');
+  const [editRate, setEditRate] = useState(false);
+  const [rateInput, setRateInput] = useState('');
 
   const submit = (e) => {
     e.preventDefault();
@@ -36,11 +38,39 @@ export default function Wallet() {
         </div>
       </div>
 
+      {rates?.rate && (
+        <div className="panel" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', padding: '14px 20px' }}>
+          <span style={{ fontSize: '1.3rem' }}>💱</span>
+          <div style={{ flex: 1, minWidth: 220 }}>
+            <b>Tasa del día: Bs. {fmt(rates.rate)} por USD</b>
+            <div style={{ color: 'var(--text-3)', fontSize: '0.76rem' }}>{rates.source} · {rates.date}{rates.previousRate ? ` · anterior: Bs. ${fmt(rates.previousRate)}` : ''}</div>
+          </div>
+          <div style={{ color: 'var(--text-2)', fontSize: '0.84rem' }}>
+            Saldo total equivalente: <b style={{ color: 'var(--accent)' }}>${fmt(wallet.usd + wallet.bs / rates.rate)}</b>
+            <span style={{ color: 'var(--text-3)' }}> · Bs. {fmt(wallet.usd * rates.rate + wallet.bs)}</span>
+          </div>
+          {canWallet && (
+            editRate ? (
+              <span style={{ display: 'flex', gap: 6 }}>
+                <input
+                  type="number" step="0.01" min="0" placeholder={String(rates.rate)}
+                  value={rateInput} onChange={(e) => setRateInput(e.target.value)}
+                  style={{ width: 110, background: 'var(--bg)', border: '1px solid var(--border-strong)', color: 'var(--text-1)', padding: '7px 10px', borderRadius: 8 }}
+                />
+                <button className="btn-sm btn-edit" onClick={() => { if (Number(rateInput) > 0) setManualExchangeRate(rateInput); setEditRate(false); setRateInput(''); }}>✓</button>
+              </span>
+            ) : (
+              <button className="btn-sm btn-edit" onClick={() => setEditRate(true)}>✏️ Tasa manual</button>
+            )
+          )}
+        </div>
+      )}
+
       <div className="wallet-summary">
         <div className="wallet-box">
           <div className="lbl">Saldo disponible</div>
           <div className="val balance">${fmt(wallet.usd)}</div>
-          <div className="bs">Bs. {fmt(wallet.bs)}</div>
+          <div className="bs">Bs. {fmt(wallet.bs)}{rates?.rate ? ` · total ≈ $${fmt(wallet.usd + wallet.bs / rates.rate)}` : ''}</div>
         </div>
         <div className="wallet-box">
           <div className="lbl">Total ingresos</div>
