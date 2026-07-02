@@ -30,18 +30,34 @@ const norm = (s) => String(s || '').toLowerCase()
   .replace(/[áàâä]/g, 'a').replace(/[éèêë]/g, 'e').replace(/[íìîï]/g, 'i')
   .replace(/[óòôö]/g, 'o').replace(/[úùûü]/g, 'u').replace(/ñ/g, 'n').trim();
 
-/** Sincroniza un dataset local -> PocketBase (guardado debounced anti-eco). */
-function useDatasetSync(connected, name, value, hydrated, lastRemote, timers) {
+/**
+ * Sincroniza un dataset local -> PocketBase con reintento y reporte de estado.
+ * - Sin conexion: marca el dataset como pendiente (no pierde nada, queda en localStorage).
+ * - Al volver `online`, el efecto se re-ejecuta (online es dependencia) y como NO
+ *   actualizamos lastRemote en un fallo, el valor sigue "sucio" y se reenvia solo.
+ * - Un fallo por tamano (blob > 5MB) o red se reporta como 'error'/'pending' en vez
+ *   de tragarse en silencio.
+ */
+function useDatasetSync(connected, online, name, value, hydrated, lastRemote, timers, reportSync) {
   useEffect(() => {
-    if (!connected || !hydrated.current[name]) return;
+    if (!connected || !hydrated.current[name]) return undefined;
     const json = JSON.stringify(value);
-    if (json === lastRemote.current[name]) return;
+    if (json === lastRemote.current[name]) return undefined;
+    if (!online) { reportSync(name, 'pending'); return undefined; }
     clearTimeout(timers.current[name]);
-    timers.current[name] = setTimeout(() => {
-      lastRemote.current[name] = json;
-      saveDataset(ORG.id, name, value).catch((e) => console.warn('sync', name, e?.message));
+    timers.current[name] = setTimeout(async () => {
+      reportSync(name, 'syncing');
+      try {
+        await saveDataset(ORG.id, name, value);
+        lastRemote.current[name] = json;
+        reportSync(name, 'synced');
+      } catch (e) {
+        // no tocamos lastRemote -> se reintenta al proximo cambio o al volver la conexion
+        reportSync(name, navigator.onLine ? 'error' : 'pending', e);
+      }
     }, 800);
-  }, [connected, name, value, hydrated, lastRemote, timers]);
+    return () => clearTimeout(timers.current[name]);
+  }, [connected, online, name, value, hydrated, lastRemote, timers, reportSync]);
 }
 
 export function ArochaProvider({ children }) {
@@ -203,6 +219,55 @@ export function ArochaProvider({ children }) {
   const lastRemote = useRef({});
   const timers = useRef({});
 
+  // Estado online/offline (falla electrica o internet en el colegio)
+  const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
+  useEffect(() => {
+    const goOnline = () => setOnline(true);
+    const goOffline = () => setOnline(false);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // Reporte de sincronizacion para la UI + reintento automatico
+  const pendingRef = useRef(new Set());
+  const backlogRef = useRef(false);
+  const [syncState, setSyncState] = useState({ status: 'idle', pending: 0 });
+  const [syncMessage, setSyncMessage] = useState('');
+  const clearSyncMessage = useCallback(() => setSyncMessage(''), []);
+  const reportSync = useCallback((name, status) => {
+    const pend = pendingRef.current;
+    if (status === 'syncing') {
+      pend.add(name);
+      if (pend.size > 1) backlogRef.current = true;
+      setSyncState({ status: 'syncing', pending: pend.size });
+    } else if (status === 'pending') {
+      pend.add(name); backlogRef.current = true;
+      setSyncState({ status: 'offline', pending: pend.size });
+    } else if (status === 'error') {
+      pend.add(name); backlogRef.current = true;
+      setSyncState({ status: 'error', pending: pend.size });
+    } else if (status === 'synced') {
+      pend.delete(name);
+      if (pend.size === 0) {
+        setSyncState({ status: 'synced', pending: 0 });
+        if (backlogRef.current) {
+          setSyncMessage('Sincronización de datos completada ✓');
+          setTimeout(() => setSyncMessage(''), 3500);
+          backlogRef.current = false;
+        }
+      } else {
+        setSyncState({ status: 'syncing', pending: pend.size });
+      }
+    }
+  }, []);
+  useEffect(() => {
+    if (!online) setSyncState((s) => (s.status === 'offline' ? s : { ...s, status: 'offline' }));
+  }, [online]);
+
   const setterMap = useMemo(() => ({
     wallet: setTransactions, inventory: setInventory, movements: setMovements,
     requirements: setRequirements, planner: setPlanner, plannerLocked: setPlannerLocked,
@@ -253,21 +318,21 @@ export function ArochaProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pbAuth?.id]);
 
-  useDatasetSync(connected, 'wallet', transactions, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'inventory', inventory, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'movements', movements, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'requirements', requirements, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'planner', planner, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'plannerLocked', plannerLocked, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'people', people, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'medsLog', medsLog, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'activities', activities, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'habitability', habitability, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'logbook', logbook, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'shifts', shifts, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'assets', assets, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'exitPasses', exitPasses, hydrated, lastRemote, timers);
-  useDatasetSync(connected, 'kits', kits, hydrated, lastRemote, timers);
+  useDatasetSync(connected, online, 'wallet', transactions, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'inventory', inventory, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'movements', movements, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'requirements', requirements, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'planner', planner, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'plannerLocked', plannerLocked, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'people', people, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'medsLog', medsLog, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'activities', activities, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'habitability', habitability, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'logbook', logbook, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'shifts', shifts, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'assets', assets, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'exitPasses', exitPasses, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'kits', kits, hydrated, lastRemote, timers, reportSync);
 
   // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
@@ -540,19 +605,8 @@ export function ArochaProvider({ children }) {
 
   // ---- Habitabilidad ----
   const updateHabitability = useCallback((patch) => {
-    setHabitability((prev) => {
-      const next = { ...prev, ...patch };
-      const ppl = Math.max(1, demographics.presentCount);
-      const days = Math.floor((Number(next.gasFull) || 0) * (Number(next.gasDaysPerTank) || 5) * 30 / ppl);
-      if (days <= 3) {
-        triggerLocalNotification(
-          '⚠️ Alerta de Habitabilidad',
-          `Quedan menos de 3 días de gas de cocina en el refugio (${days} días restantes).`
-        );
-      }
-      return next;
-    });
-  }, [setHabitability, demographics.presentCount, triggerLocalNotification]);
+    setHabitability((prev) => ({ ...prev, ...patch }));
+  }, [setHabitability]);
   const updateBathroom = useCallback((id, patch) => {
     setHabitability((prev) => ({
       ...prev,
@@ -563,6 +617,19 @@ export function ArochaProvider({ children }) {
     const ppl = Math.max(1, demographics.presentCount);
     return Math.floor((Number(habitability.gasFull) || 0) * (Number(habitability.gasDaysPerTank) || 5) * 30 / ppl);
   }, [habitability, demographics.presentCount]);
+  // Notifica una sola vez cuando el gas CRUZA por debajo de 3 dias (sin spam)
+  const gasWarnedRef = useRef(false);
+  useEffect(() => {
+    if (gasDaysLeft <= 3 && !gasWarnedRef.current) {
+      gasWarnedRef.current = true;
+      triggerLocalNotification(
+        '⚠️ Alerta de gas',
+        `Quedan menos de 3 días de gas de cocina en el refugio (${gasDaysLeft} día(s) restantes).`,
+      );
+    } else if (gasDaysLeft > 3) {
+      gasWarnedRef.current = false;
+    }
+  }, [gasDaysLeft, triggerLocalNotification]);
 
   // ---- Bitacora de novedades ----
   const addLogEntry = useCallback((text, severity = 'Info') => {
@@ -758,7 +825,7 @@ export function ArochaProvider({ children }) {
   const value = {
     org: ORG,
     user, role, can, canWallet, canDelete, canEditInventory, canMoveInventory, canManageRoles, plannerEditable,
-    connected,
+    connected, online, syncState, syncMessage, clearSyncMessage,
     authLoading: false,
     loginPassword: doLoginPassword, register: doRegister, loginGoogle: doLoginGoogle, loginDemo, logout,
     rolesList, refreshRoles, assignRole, revokeRole,
