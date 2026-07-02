@@ -5,7 +5,9 @@
  * navegador. Devuelve solo la tasa vigente y la anterior.
  */
 export default async function handler(req, res) {
-  const token = process.env.FINVE_DATA_API_TOKEN;
+  // Sanear BOM/zero-width/CRLF (PowerShell agrega U+FEFF al grabar la env var)
+  const raw = process.env.FINVE_DATA_API_TOKEN || '';
+  const token = raw.replace(/[﻿​\r\n]/g, '').trim();
   if (!token) {
     return res.status(503).json({ error: 'Tasa no configurada en el servidor' });
   }
