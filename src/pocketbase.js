@@ -28,8 +28,17 @@ export async function registerUser(name, email, password) {
 
 export async function loginGoogle() {
   // Requiere Client ID/Secret de Google en el panel de PocketBase (Auth providers)
-  const auth = await pb.collection('users').authWithOAuth2({ provider: 'google' });
-  return auth.record;
+  try {
+    const auth = await pb.collection('users').authWithOAuth2({ provider: 'google' });
+    return auth.record;
+  } catch (e) {
+    const msg = String(e?.message || '');
+    // Blindaje ante desajustes de formato SDK<->servidor (authProviders vs oauth2.providers)
+    if (/providers|oauth2|undefined/i.test(msg)) {
+      throw new Error('El acceso con Google no está disponible ahora. Entra con tu correo y contraseña.');
+    }
+    throw e;
+  }
 }
 
 export function logoutPB() {
