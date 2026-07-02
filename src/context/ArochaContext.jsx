@@ -1,5 +1,7 @@
 import { createContext, useContext, useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { useLocalStorage } from '../hooks/useLocalStorage';
+import { Capacitor } from '@capacitor/core';
+import { LocalNotifications } from '@capacitor/local-notifications';
 import {
   ORG, mockTransactions, mockInventory, mockRequirements, mockPlanner,
   mockPeople, mockActivities, mockHabitability, mockAssets,
@@ -87,6 +89,47 @@ export function ArochaProvider({ children }) {
     }
     return () => { alive = false; };
   }, [pbAuth]);
+
+  // ---- Notificaciones locales (Capacitor) ----
+  useEffect(() => {
+    if (Capacitor.isNativePlatform()) {
+      LocalNotifications.requestPermissions().then((res) => {
+        console.log('Permisos de notificaciones:', res.display);
+      });
+    }
+  }, []);
+
+  const triggerLocalNotification = useCallback(async (title, body) => {
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await LocalNotifications.schedule({
+          notifications: [
+            {
+              title,
+              body,
+              id: Math.floor(Math.random() * 100000),
+              schedule: { at: new Date(Date.now() + 1000) },
+            }
+          ]
+        });
+      } catch (err) {
+        console.warn('Error programando notificación local:', err);
+      }
+    } else {
+      console.log(`[Notificación] ${title}: ${body}`);
+      if ('Notification' in window) {
+        if (Notification.permission === 'granted') {
+          new Notification(title, { body });
+        } else if (Notification.permission !== 'denied') {
+          Notification.requestPermission().then((permission) => {
+            if (permission === 'granted') {
+              new Notification(title, { body });
+            }
+          });
+        }
+      }
+    }
+  }, []);
 
   // ---- Matriz de permisos ----
   const COLLAB_ACTIONS = useMemo(() => new Set([
@@ -497,8 +540,19 @@ export function ArochaProvider({ children }) {
 
   // ---- Habitabilidad ----
   const updateHabitability = useCallback((patch) => {
-    setHabitability((prev) => ({ ...prev, ...patch }));
-  }, [setHabitability]);
+    setHabitability((prev) => {
+      const next = { ...prev, ...patch };
+      const ppl = Math.max(1, demographics.presentCount);
+      const days = Math.floor((Number(next.gasFull) || 0) * (Number(next.gasDaysPerTank) || 5) * 30 / ppl);
+      if (days <= 3) {
+        triggerLocalNotification(
+          '⚠️ Alerta de Habitabilidad',
+          `Quedan menos de 3 días de gas de cocina en el refugio (${days} días restantes).`
+        );
+      }
+      return next;
+    });
+  }, [setHabitability, demographics.presentCount, triggerLocalNotification]);
   const updateBathroom = useCallback((id, patch) => {
     setHabitability((prev) => ({
       ...prev,
@@ -575,6 +629,22 @@ export function ArochaProvider({ children }) {
       return !Number.isNaN(exp.getTime()) && now > exp;
     });
   }, [exitPasses, clockTick]);
+
+  const lastOverdueCount = useRef(0);
+  useEffect(() => {
+    const count = overduePasses.length;
+    if (count > lastOverdueCount.current) {
+      const recent = overduePasses[overduePasses.length - 1];
+      const child = people.find((p) => p.id === recent.childId);
+      if (child) {
+        triggerLocalNotification(
+          '⚠️ Alerta de Seguridad',
+          `El menor ${child.name} no ha regresado a tiempo (llegada esperada: ${recent.expectedReturnTime}).`
+        );
+      }
+    }
+    lastOverdueCount.current = count;
+  }, [overduePasses, people, triggerLocalNotification]);
 
   // ---- Asistencia recreativa (seguridad infantil) ----
   const markAttendance = useCallback((activityId, personId, phase) => {
@@ -700,7 +770,7 @@ export function ArochaProvider({ children }) {
     requirements, addRequirement, updateRequirement, deleteRequirement, findDuplicateRequirement,
     planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, plannerLocked, togglePlannerLock,
     people, demographics, addPerson, updatePerson, deletePerson,
-    medicineStatusFor, requireMedicine, medDoseToday, registerMedDose,
+    medicineStatusFor, requireMedicine, medDoseToday, registerMedDose, medsLog,
     hygieneDemand, addHygieneDeficitToRequirements,
     expiringItems, buildWhatsAppReport,
     habitability, updateHabitability, updateBathroom, gasDaysLeft,

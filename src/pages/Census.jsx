@@ -3,7 +3,39 @@ import { useArocha } from '../context/ArochaContext';
 import { SEXES, CONDITIONS, PARISHES, PRESENCE, SCHOOLING } from '../data/mockData';
 import { exportToCSV } from '../utils/csv';
 
-const EMPTY = { name: '', age: '', ci: '', sex: SEXES[0], condition: 'Ninguna', medication: 'Ninguna', parish: PARISHES[0], presence: 'Presente', schooling: 'No aplica' };
+const compressImage = (file, maxWidth, maxHeight, quality = 0.75) => {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.readAsDataURL(file);
+    reader.onload = (event) => {
+      const img = new Image();
+      img.src = event.target.result;
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        let width = img.width;
+        let height = img.height;
+
+        if (width > maxWidth) {
+          height = Math.round((height * maxWidth) / width);
+          width = maxWidth;
+        }
+        if (height > maxHeight) {
+          width = Math.round((width * maxHeight) / height);
+          height = maxHeight;
+        }
+
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, width, height);
+        const dataUrl = canvas.toDataURL('image/jpeg', quality);
+        resolve(dataUrl);
+      };
+    };
+  });
+};
+
+const EMPTY = { name: '', age: '', ci: '', sex: SEXES[0], condition: 'Ninguna', medication: 'Ninguna', parish: PARISHES[0], presence: 'Presente', schooling: 'No aplica', photo: '', ci_photo: '' };
 
 export default function Census() {
   const {
@@ -25,6 +57,18 @@ export default function Census() {
     return people.filter((p) => [p.name, p.ci, p.condition, p.medication].some((f) => String(f).toLowerCase().includes(q)));
   }, [people, query]);
 
+  const handlePhotoChange = async (e, field) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try {
+      const size = field === 'photo' ? 240 : 480;
+      const dataUrl = await compressImage(file, size, size);
+      setForm((prev) => ({ ...prev, [field]: dataUrl }));
+    } catch (err) {
+      console.error('Error al comprimir foto:', err);
+    }
+  };
+
   const submit = (e) => {
     e.preventDefault();
     if (!form.name.trim()) return;
@@ -34,7 +78,19 @@ export default function Census() {
   };
   const startEdit = (p) => {
     setEditing(p.id);
-    setForm({ name: p.name, age: p.age, ci: p.ci, sex: p.sex, condition: p.condition, medication: p.medication, parish: p.parish || PARISHES[0], presence: p.presence || 'Presente', schooling: p.schooling || 'No aplica' });
+    setForm({
+      name: p.name,
+      age: p.age,
+      ci: p.ci,
+      sex: p.sex,
+      condition: p.condition,
+      medication: p.medication,
+      parish: p.parish || PARISHES[0],
+      presence: p.presence || 'Presente',
+      schooling: p.schooling || 'No aplica',
+      photo: p.photo || '',
+      ci_photo: p.ci_photo || '',
+    });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -105,6 +161,16 @@ export default function Census() {
               <div className="field"><label>Parroquia</label><select value={form.parish} onChange={(e) => setForm({ ...form, parish: e.target.value })}>{PARISHES.map((p) => <option key={p}>{p}</option>)}</select></div>
               <div className="field"><label>Presencia</label><select value={form.presence} onChange={(e) => setForm({ ...form, presence: e.target.value })}>{PRESENCE.map((p) => <option key={p}>{p}</option>)}</select></div>
               <div className="field"><label>Escolaridad (menores)</label><select value={form.schooling} onChange={(e) => setForm({ ...form, schooling: e.target.value })}>{SCHOOLING.map((s) => <option key={s}>{s}</option>)}</select></div>
+              <div className="field">
+                <label>Foto de Perfil 👤</label>
+                <input type="file" accept="image/*" capture="user" onChange={(e) => handlePhotoChange(e, 'photo')} />
+                {form.photo && <img src={form.photo} alt="Vista previa" style={{ width: 50, height: 50, borderRadius: '50%', objectFit: 'cover', marginTop: 8, border: '1px solid var(--border-strong)' }} />}
+              </div>
+              <div className="field">
+                <label>Escanear Cédula (C.I.) 📇</label>
+                <input type="file" accept="image/*" capture="environment" onChange={(e) => handlePhotoChange(e, 'ci_photo')} />
+                {form.ci_photo && <img src={form.ci_photo} alt="Vista previa" style={{ height: 40, borderRadius: 4, objectFit: 'cover', marginTop: 8, border: '1px solid var(--border-strong)' }} />}
+              </div>
             </div>
             <button type="submit" className="btn-primary">{editing ? 'Guardar cambios' : 'Registrar en el censo'}</button>
           </form>
@@ -189,7 +255,17 @@ export default function Census() {
             <tbody>
               {filtered.map((p) => (
                 <tr key={p.id} style={p.presence === 'Egresado' ? { opacity: 0.45 } : {}}>
-                  <td style={{ fontWeight: 600 }}>{p.name}</td>
+                  <td style={{ fontWeight: 600 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                      <span style={{ width: 32, height: 32, borderRadius: '50%', background: 'var(--border-strong)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0, fontSize: '0.8rem' }}>
+                        {p.photo ? <img src={p.photo} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '👤'}
+                      </span>
+                      <div>
+                        <div>{p.name}</div>
+                        {p.ci_photo && <a href={p.ci_photo} target="_blank" rel="noreferrer" style={{ fontSize: '0.7rem', color: 'var(--accent)', textDecoration: 'underline', fontWeight: 'normal' }}>Ver C.I. 📇</a>}
+                      </div>
+                    </div>
+                  </td>
                   <td>{p.age}</td>
                   <td>{p.ci}</td>
                   <td>
