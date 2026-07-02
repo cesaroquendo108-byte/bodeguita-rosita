@@ -95,6 +95,16 @@ export const RECIPES = [
     { name: 'Pollo', grams: 80 }, { name: 'Legumbres/Verduras', grams: 150 }, { name: 'Sal', grams: 3 } ] },
   { id: 'rec5', name: 'Bollitos de maíz con mantequilla', ingredients: [
     { name: 'Harina PAN 1kg', grams: 80 }, { name: 'Mantequilla', grams: 15 }, { name: 'Sal', grams: 2 } ] },
+  { id: 'rec6', name: 'Arroz con sardina guisada', ingredients: [
+    { name: 'Arroz 1kg', grams: 80 }, { name: 'Sardinas en lata', grams: 50 }, { name: 'Salsa de tomate', grams: 25 }, { name: 'Aceite vegetal', grams: 5 }, { name: 'Sal', grams: 2 } ] },
+  { id: 'rec7', name: 'Pasta con mantequilla', ingredients: [
+    { name: 'Pasta 1kg', grams: 80 }, { name: 'Mantequilla', grams: 15 }, { name: 'Sal', grams: 2 } ] },
+  { id: 'rec8', name: 'Arepa con mantequilla', ingredients: [
+    { name: 'Harina PAN 1kg', grams: 80 }, { name: 'Mantequilla', grams: 15 }, { name: 'Sal', grams: 2 } ] },
+  { id: 'rec9', name: 'Pollo guisado con arroz', ingredients: [
+    { name: 'Pollo', grams: 80 }, { name: 'Arroz 1kg', grams: 80 }, { name: 'Salsa de tomate', grams: 30 }, { name: 'Aceite vegetal', grams: 5 }, { name: 'Sal', grams: 2 } ] },
+  { id: 'rec10', name: 'Crema de legumbres y verduras', ingredients: [
+    { name: 'Legumbres/Verduras', grams: 200 }, { name: 'Mantequilla', grams: 10 }, { name: 'Sal', grams: 2 } ] },
 ];
 
 // ---- Planificador (clave `${dia}|${comida}` -> { recipeId }) ----
