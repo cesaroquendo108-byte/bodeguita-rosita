@@ -3,7 +3,7 @@ import { useArocha } from '../context/ArochaContext';
 import { DAYS, MEALS } from '../data/mockData';
 
 export default function Planner() {
-  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role, recipes, addRecipe } = useArocha();
+  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role, recipes, addRecipe, inventory } = useArocha();
   const [editingCell, setEditingCell] = useState(null); // { day, meal }
   const [report, setReport] = useState(null);
   const [generated, setGenerated] = useState(0);
@@ -22,6 +22,17 @@ export default function Planner() {
     setRecipeName('');
     setRecipeIngredients([{ name: '', grams: 50 }]);
     setShowRecipeForm(false);
+  };
+
+  const getRecipeCost = (recipe) => {
+    let cost = 0;
+    recipe.ingredients.forEach((ing) => {
+      const item = inventory.find((i) => i.name.toLowerCase().trim() === ing.name.toLowerCase().trim());
+      if (item && Number(item.unitCost) > 0 && Number(item.gramsPerUnit) > 0) {
+        cost += (Number(item.unitCost) / Number(item.gramsPerUnit)) * ing.grams;
+      }
+    });
+    return cost;
   };
 
   const generateRequirements = () => {
@@ -174,16 +185,32 @@ export default function Planner() {
 
         <div className="table-wrap">
           <table className="data">
-            <thead><tr><th>Receta</th><th>Ingredientes por porción</th></tr></thead>
+            <thead>
+              <tr>
+                <th>Receta</th>
+                <th>Ingredientes por porción</th>
+                <th>Costo / ración</th>
+                <th>Costo total ({totalPeople} p.)</th>
+              </tr>
+            </thead>
             <tbody>
-              {recipes.map((r) => (
-                <tr key={r.id}>
-                  <td style={{ fontWeight: 600 }}>{r.name}</td>
-                  <td style={{ color: 'var(--text-2)', fontSize: '0.82rem' }}>
-                    {r.ingredients.map((i) => `${i.name} (${i.grams}g)`).join(' · ')}
-                  </td>
-                </tr>
-              ))}
+              {recipes.map((r) => {
+                const cost = getRecipeCost(r);
+                return (
+                  <tr key={r.id}>
+                    <td style={{ fontWeight: 600 }}>{r.name}</td>
+                    <td style={{ color: 'var(--text-2)', fontSize: '0.82rem' }}>
+                      {r.ingredients.map((i) => `${i.name} (${i.grams}g)`).join(' · ')}
+                    </td>
+                    <td style={{ fontWeight: 600, color: 'var(--info)' }}>
+                      {cost > 0 ? `$${cost.toFixed(2)}` : '—'}
+                    </td>
+                    <td style={{ fontWeight: 600, color: 'var(--accent)' }}>
+                      {cost > 0 ? `$${(cost * totalPeople).toFixed(2)}` : '—'}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -207,7 +234,15 @@ export default function Planner() {
                   <div className="menu">{recipe ? recipe.name : 'Sin planificar'}</div>
                   {recipe && (
                     <div className="ing">
-                      🧺 {recipe.ingredients.map((i) => `${i.name.split(' ')[0]} ${i.grams * totalPeople}g`).join(', ')}
+                      <div>🧺 {recipe.ingredients.map((i) => `${i.name.split(' ')[0]} ${i.grams * totalPeople}g`).join(', ')}</div>
+                      {(() => {
+                        const cost = getRecipeCost(recipe);
+                        return cost > 0 ? (
+                          <div style={{ color: 'var(--accent)', fontWeight: 600, marginTop: 4, fontSize: '0.74rem' }}>
+                            Costo: ${(cost * totalPeople).toFixed(2)} USD
+                          </div>
+                        ) : null;
+                      })()}
                     </div>
                   )}
                 </div>
@@ -225,19 +260,26 @@ export default function Planner() {
             <p style={{ color: 'var(--text-2)', fontSize: '0.84rem', marginBottom: 14 }}>
               Elige una receta — el sistema multiplica los ingredientes por las {totalPeople} persona(s) del censo.
             </p>
-            {recipes.map((r) => (
-              <button
-                key={r.id}
-                className="btn-ghost"
-                style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 8 }}
-                onClick={() => pickRecipe(r.id)}
-              >
-                <b>{r.name}</b>
-                <span style={{ display: 'block', fontSize: '0.74rem', color: 'var(--text-3)', marginTop: 3 }}>
-                  {r.ingredients.map((i) => `${i.name} ${i.grams * totalPeople}g`).join(' · ')}
-                </span>
-              </button>
-            ))}
+            {recipes.map((r) => {
+              const cost = getRecipeCost(r);
+              return (
+                <button
+                  key={r.id}
+                  className="btn-ghost"
+                  style={{ display: 'block', width: '100%', textAlign: 'left', marginBottom: 8 }}
+                  onClick={() => pickRecipe(r.id)}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <b>{r.name}</b>
+                    {cost > 0 && <span style={{ color: 'var(--info)', fontSize: '0.82rem', fontWeight: 600 }}>${(cost * totalPeople).toFixed(2)} USD</span>}
+                  </div>
+                  <span style={{ display: 'block', fontSize: '0.74rem', color: 'var(--text-3)', marginTop: 3 }}>
+                    {r.ingredients.map((i) => `${i.name} ${i.grams * totalPeople}g`).join(' · ')}
+                    {cost > 0 && ` · ($${cost.toFixed(2)} p/p)`}
+                  </span>
+                </button>
+              );
+            })}
             <button className="btn-ghost" style={{ width: '100%', color: 'var(--critical)' }} onClick={() => pickRecipe(null)}>
               Vaciar celda
             </button>
