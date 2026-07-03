@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { SEXES, CONDITIONS, PARISHES, PRESENCE, SCHOOLING } from '../data/mockData';
-import { exportToCSV } from '../utils/csv';
+import { exportToCSV, exportToExcel } from '../utils/csv';
 
 const compressImage = (file, maxWidth, maxHeight, quality = 0.75) => {
   return new Promise((resolve) => {
@@ -103,6 +103,14 @@ export default function Census() {
     { key: 'schooling', label: 'Escolaridad' },
   ], 'censo-damnificados');
 
+  const exportCensusExcel = () => exportToExcel(people, [
+    { key: 'name', label: 'Nombre Completo' }, { key: 'age', label: 'Edad' },
+    { key: 'ci', label: 'Cédula (C.I.)' }, { key: 'sex', label: 'Sexo' },
+    { key: 'condition', label: 'Afectación Médica' }, { key: 'medication', label: 'Medicación' },
+    { key: 'parish', label: 'Parroquia' }, { key: 'presence', label: 'Presencia' },
+    { key: 'schooling', label: 'Escolaridad' },
+  ], 'censo-damnificados');
+
   const minors = people.filter((p) => p.age < 18 && p.presence !== 'Egresado');
   const activePasses = exitPasses.filter((p) => p.status === 'Fuera');
   const D = demographics;
@@ -116,6 +124,7 @@ export default function Census() {
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn-ghost" onClick={exportCensus}>📥 Exportar CSV</button>
+          <button className="btn-ghost" onClick={exportCensusExcel}>📥 Exportar Excel</button>
           {can('census.add') && (
             <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
               {showForm ? '✕ Cerrar' : '+ Registrar persona'}

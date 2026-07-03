@@ -1,7 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { CATEGORIES, UNITS, PARISHES } from '../data/mockData';
-import { exportToCSV } from '../utils/csv';
+import { exportToCSV, exportToExcel } from '../utils/csv';
 
 const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, parish: PARISHES[0], expiryDate: '' };
 
@@ -60,6 +60,12 @@ export default function Inventory() {
               { key: 'unit', label: 'Unidad' }, { key: 'unitCost', label: 'Costo Unitario USD' },
               { key: 'total', label: 'Valor Total USD' }, { key: 'parish', label: 'Parroquia' },
             ], 'inventario-almacen')}>📥 CSV</button>
+            <button className="btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => exportToExcel(inventory.map((i) => ({ ...i, total: (Number(i.stock) * Number(i.unitCost || 0)).toFixed(2) })), [
+              { key: 'name', label: 'Insumo' }, { key: 'category', label: 'Categoría' },
+              { key: 'stock', label: 'Stock Actual' }, { key: 'goal', label: 'Meta' },
+              { key: 'unit', label: 'Unidad' }, { key: 'unitCost', label: 'Costo Unitario USD' },
+              { key: 'total', label: 'Valor Total USD' }, { key: 'parish', label: 'Parroquia' },
+            ], 'inventario-almacen')}>📥 Excel</button>
           </h1>
           <p className="page-sub">
             Valor actual del almacén: <b style={{ color: 'var(--info)' }}>${fmt(treasury.inventoryValue)}</b> ·
