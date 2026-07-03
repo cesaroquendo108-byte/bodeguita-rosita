@@ -213,9 +213,13 @@ export default function Inventory() {
                   <td><b>{h.demand}</b> {h.unit}</td>
                   <td>{h.registered ? `${h.stock} ${h.unit}` : 'no registrado'}</td>
                   <td>
-                    {h.ok
-                      ? <span className="badge adquirido">✓ Abastecido</span>
-                      : <span className="badge critico">Deficitario (−{h.deficit})</span>}
+                    {h.demand === 0 && h.stock === 0 ? (
+                      <span className="badge" style={{ background: 'var(--border-strong)', color: 'var(--text-3)', textTransform: 'none' }}>Sin existencias (sin demanda)</span>
+                    ) : h.ok ? (
+                      <span className="badge adquirido">✓ Abastecido</span>
+                    ) : (
+                      <span className="badge critico">Deficitario (−{h.deficit})</span>
+                    )}
                   </td>
                   <td>
                     {!h.ok && can('add') && (
