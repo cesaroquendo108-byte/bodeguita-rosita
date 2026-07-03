@@ -43,7 +43,14 @@ export default function Wallet() {
         <div className="panel" style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap', padding: '14px 20px' }}>
           <span style={{ fontSize: '1.3rem' }}>💱</span>
           <div style={{ flex: 1, minWidth: 220 }}>
-            <b>Tasa del día: Bs. {fmt(rates.rate)} por USD</b>
+            <b>Tasa del día: Bs. {fmt(rates.rate)} por USD
+              {rates.previousRate > 0 && (() => {
+                const pct = ((rates.rate - rates.previousRate) / rates.previousRate) * 100;
+                if (pct > 0) return <span style={{ color: 'var(--low)', marginLeft: 8, fontSize: '0.9rem', fontWeight: 'bold' }}>▲ +{pct.toFixed(2)}%</span>;
+                if (pct < 0) return <span style={{ color: 'var(--critical)', marginLeft: 8, fontSize: '0.9rem', fontWeight: 'bold' }}>▼ {pct.toFixed(2)}%</span>;
+                return null;
+              })()}
+            </b>
             <div style={{ color: 'var(--text-3)', fontSize: '0.76rem' }}>{rates.source} · {rates.date}{rates.previousRate ? ` · anterior: Bs. ${fmt(rates.previousRate)}` : ''}</div>
           </div>
           <div style={{ color: 'var(--text-2)', fontSize: '0.84rem' }}>
@@ -97,15 +104,27 @@ export default function Wallet() {
           <div className="val" style={{ color: 'var(--medium)' }}>${fmt(treasury.deficitCost)}</div>
           <div className="bs">para llegar a la meta de cada insumo</div>
         </div>
-        <div className="wallet-box" style={{ borderColor: treasury.donationGap > 0 ? 'var(--critical-border)' : 'var(--low-border)' }}>
+        <div className="wallet-box" style={{ 
+          borderColor: (treasury.inventoryValue === 0 && treasury.deficitCost === 0 && wallet.usd === 0 && wallet.bs === 0)
+            ? 'var(--border-strong)' 
+            : (treasury.donationGap > 0 ? 'var(--critical-border)' : 'var(--low-border)') 
+        }}>
           <div className="lbl">🎯 Déficit de donación</div>
-          <div className="val" style={{ color: treasury.donationGap > 0 ? 'var(--expense)' : 'var(--income)' }}>
-            {treasury.donationGap > 0 ? `$${fmt(treasury.donationGap)}` : '✓ Cubierto'}
+          <div className="val" style={{ 
+            color: (treasury.inventoryValue === 0 && treasury.deficitCost === 0 && wallet.usd === 0 && wallet.bs === 0)
+              ? 'var(--text-3)' 
+              : (treasury.donationGap > 0 ? 'var(--expense)' : 'var(--income)') 
+          }}>
+            {(treasury.inventoryValue === 0 && treasury.deficitCost === 0 && wallet.usd === 0 && wallet.bs === 0) 
+              ? 'Sin datos' 
+              : (treasury.donationGap > 0 ? `$${fmt(treasury.donationGap)}` : '✓ Cubierto')}
           </div>
           <div className="bs">
-            {treasury.donationGap > 0
-              ? 'capital adicional necesario para cubrir la brecha'
-              : 'el saldo actual alcanza para comprar los faltantes'}
+            {(treasury.inventoryValue === 0 && treasury.deficitCost === 0 && wallet.usd === 0 && wallet.bs === 0)
+              ? 'sin inventario ni movimientos' 
+              : (treasury.donationGap > 0
+                  ? 'capital adicional necesario para cubrir la brecha'
+                  : 'el saldo actual alcanza para comprar los faltantes')}
           </div>
         </div>
       </div>
