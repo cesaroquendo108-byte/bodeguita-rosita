@@ -182,7 +182,7 @@ export default function Census() {
             <div className="form-row">
               <div className="field" style={{ gridColumn: 'span 2' }}><label>Nombre completo</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus /></div>
               <div className="field"><label>Edad</label><input type="number" inputMode="numeric" min="0" max="120" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
-              <div className="field">
+              <div className="field" style={{ gridColumn: 'span 2' }}>
                 <label>Cédula (C.I.) — 🔍 busca el nombre en el CNE</label>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <select value={cedulaLookup.nac} onChange={(e) => setCedulaLookup((s) => ({ ...s, nac: e.target.value }))} style={{ flex: '0 0 58px' }}>
