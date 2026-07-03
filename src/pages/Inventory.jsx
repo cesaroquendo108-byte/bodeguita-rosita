@@ -177,14 +177,15 @@ export default function Inventory() {
         <h3 className="panel-title">🔑 Control de Préstamos de Equipos</h3>
         {assets.map((a) => {
           const borrower = a.borrowedBy ? (people.find((p) => p.id === a.borrowedBy) || {}).name : null;
+          const loanablePeople = people.filter((p) => p.presence !== 'Egresado');
           return (
             <div className={`verify-row ${a.status === 'Disponible' ? 'ok' : ''}`} key={a.id} style={a.status !== 'Disponible' ? { borderColor: 'var(--medium-border)', background: 'var(--medium-bg)' } : {}}>
               <span className="name">{a.name}</span>
               {a.status === 'Disponible' ? (
                 can('asset.loan') ? (
-                  <select className="select" style={{ marginLeft: 'auto' }} value="" onChange={(e) => e.target.value && loanAsset(a.id, e.target.value)}>
-                    <option value="">Prestar a…</option>
-                    {people.filter((p) => p.presence !== 'Egresado').map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  <select className="select" style={{ marginLeft: 'auto' }} value="" disabled={loanablePeople.length === 0} onChange={(e) => e.target.value && loanAsset(a.id, e.target.value)}>
+                    <option value="">{loanablePeople.length === 0 ? 'Sin personas (censo vacío)' : 'Prestar a…'}</option>
+                    {loanablePeople.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                   </select>
                 ) : <span className="badge adquirido" style={{ marginLeft: 'auto' }}>Disponible</span>
               ) : (
