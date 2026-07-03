@@ -51,6 +51,32 @@ export default function Census() {
   const [passForm, setPassForm] = useState(null); // { childId }
   const [kitForm, setKitForm] = useState(null); // { personId }
   const [cedulaLookup, setCedulaLookup] = useState({ nac: 'V', loading: false, msg: '', ok: false });
+  const [redAyudaAlert, setRedAyudaAlert] = useState(null);
+  const [redAyudaSearchQuery, setRedAyudaSearchQuery] = useState('');
+  const [redAyudaSearchLoading, setRedAyudaSearchLoading] = useState(false);
+  const [redAyudaSearchResults, setRedAyudaSearchResults] = useState(null);
+
+  const handleRedAyudaSearch = async (e) => {
+    e.preventDefault();
+    if (!redAyudaSearchQuery.trim()) return;
+    setRedAyudaSearchLoading(true);
+    setRedAyudaSearchResults(null);
+    try {
+      const isDigits = /^\d+$/.test(redAyudaSearchQuery.trim());
+      const param = isDigits ? `cedula=${redAyudaSearchQuery.trim()}` : `query=${encodeURIComponent(redAyudaSearchQuery.trim())}`;
+      const res = await fetch(`/api/redayuda?${param}`);
+      const data = await res.json();
+      if (res.ok && data.results) {
+        setRedAyudaSearchResults(data.results);
+      } else {
+        window.alert(`⚠️ Error: ${data.error || 'No se pudo consultar la red.'}`);
+      }
+    } catch (err) {
+      window.alert(`⚠️ Error de conexión: ${err.message}`);
+    } finally {
+      setRedAyudaSearchLoading(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     if (!query.trim()) return people;
@@ -74,12 +100,33 @@ export default function Census() {
     const digits = String(form.ci).replace(/\D/g, '');
     if (!digits) { setCedulaLookup((s) => ({ ...s, msg: 'Escribe la cédula primero.', ok: false })); return; }
     setCedulaLookup((s) => ({ ...s, loading: true, msg: '', ok: false }));
+    setRedAyudaAlert(null);
     try {
       const r = await fetch(`/api/cedula?nacionalidad=${cedulaLookup.nac}&cedula=${digits}`);
       const d = await r.json();
       if (d.status === 200) {
         setForm((f) => ({ ...f, name: d.nombre, ci: d.cedula }));
         setCedulaLookup((s) => ({ ...s, loading: false, ok: true, msg: `✓ ${d.nombre}${d.estado ? ` · ${d.estado}` : ''}` }));
+        
+        // Consultar RedAyuda en segundo plano
+        try {
+          const raRes = await fetch(`/api/redayuda?cedula=${digits}`);
+          const raData = await raRes.json();
+          if (raRes.ok && raData.ok && Array.isArray(raData.results) && raData.results.length > 0) {
+            const match = raData.results[0];
+            setRedAyudaAlert({
+              type: match.record_type,
+              name: match.person_name,
+              hospital: match.hospital,
+              city: match.city,
+              detail: match.detail,
+              contacto: match.contacto,
+              source: match.source_name
+            });
+          }
+        } catch (raErr) {
+          console.error('Error al consultar RedAyuda:', raErr);
+        }
       } else {
         setCedulaLookup((s) => ({ ...s, loading: false, ok: false, msg: `⚠ ${d.error || 'No se pudo consultar.'}` }));
       }
@@ -93,7 +140,11 @@ export default function Census() {
     if (!form.name.trim()) return;
     if (editing) updatePerson(editing, { ...form, age: Number(form.age) || 0 });
     else addPerson(form);
-    setForm(EMPTY); setEditing(null); setShowForm(false);
+    setForm(EMPTY);
+    setEditing(null);
+    setShowForm(false);
+    setRedAyudaAlert(null);
+    setCedulaLookup((s) => ({ ...s, msg: '', ok: false }));
   };
   const startEdit = (p) => {
     setEditing(p.id);
@@ -111,6 +162,8 @@ export default function Census() {
       ci_photo: p.ci_photo || '',
     });
     setShowForm(true);
+    setRedAyudaAlert(null);
+    setCedulaLookup((s) => ({ ...s, msg: '', ok: false }));
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -145,7 +198,7 @@ export default function Census() {
           <button className="btn-ghost" onClick={exportCensus}>📥 Exportar CSV</button>
           <button className="btn-ghost" onClick={exportCensusExcel}>📥 Exportar Excel</button>
           {can('census.add') && (
-            <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
+            <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); setRedAyudaAlert(null); setCedulaLookup((s) => ({ ...s, msg: '', ok: false })); }}>
               {showForm ? '✕ Cerrar' : '+ Registrar persona'}
             </button>
           )}
@@ -195,6 +248,20 @@ export default function Census() {
                 </div>
                 {cedulaLookup.msg && (
                   <div style={{ marginTop: 5, fontSize: '0.72rem', color: cedulaLookup.ok ? 'var(--low)' : 'var(--critical)' }}>{cedulaLookup.msg}</div>
+                )}
+                {redAyudaAlert && (
+                  <div style={{ marginTop: 10, padding: 10, borderRadius: 'var(--radius-sm)', background: 'rgba(217, 83, 79, 0.1)', border: '1px solid var(--critical)', fontSize: '0.8rem', display: 'flex', flexDirection: 'column', gap: 4, color: 'var(--text-1)' }}>
+                    <div style={{ fontWeight: 'bold', color: 'var(--critical)', display: 'flex', alignItems: 'center', gap: 5 }}>
+                      ⚠️ ALERTA REDAYUDA: {redAyudaAlert.type === 'paciente_hospitalizado' ? 'Paciente Hospitalizado Localizado' : 'Persona Buscada / Desaparecida'}
+                    </div>
+                    <div style={{ marginTop: 2 }}>
+                      <b>Nombre:</b> {redAyudaAlert.name} <br/>
+                      {redAyudaAlert.hospital && <><b>Centro de Salud:</b> {redAyudaAlert.hospital} ({redAyudaAlert.city})<br/></>}
+                      <b>Detalle:</b> {redAyudaAlert.detail} <br/>
+                      {redAyudaAlert.contacto && <><b>Contacto:</b> {redAyudaAlert.contacto}<br/></>}
+                      <span style={{ fontSize: '0.7rem', color: 'var(--text-3)' }}>Fuente: {redAyudaAlert.source}</span>
+                    </div>
+                  </div>
                 )}
               </div>
               <div className="field"><label>Sexo</label><select value={form.sex} onChange={(e) => setForm({ ...form, sex: e.target.value })}>{SEXES.map((s) => <option key={s}>{s}</option>)}</select></div>
@@ -286,6 +353,56 @@ export default function Census() {
               </div>
             );
           })}
+      </div>
+
+      <div className="panel">
+        <h3 className="panel-title">🏥 Buscador Humanitario (RedAyuda / Hospitales de Venezuela)</h3>
+        <p style={{ fontSize: '0.82rem', color: 'var(--text-2)', marginBottom: 12 }}>
+          Busca personas por nombre o cédula en la red federada y en el padrón de hospitales venezolanos para ubicar familiares o verificar alertas.
+        </p>
+        <form style={{ display: 'flex', gap: 8, marginBottom: 14 }} onSubmit={handleRedAyudaSearch}>
+          <input
+            style={{ flex: 1, background: 'var(--bg)', border: '1px solid var(--border-strong)', color: 'var(--text-1)', borderRadius: 8, padding: '9px 12px' }}
+            placeholder="Escribe el nombre o cédula a buscar (ej: José Pérez o 12345678)..."
+            value={redAyudaSearchQuery}
+            onChange={(e) => setRedAyudaSearchQuery(e.target.value)}
+          />
+          <button type="submit" className="btn-primary" disabled={redAyudaSearchLoading}>
+            {redAyudaSearchLoading ? 'Buscando...' : '🔍 Buscar'}
+          </button>
+        </form>
+
+        {redAyudaSearchResults && (
+          <div>
+            {redAyudaSearchResults.length === 0 ? (
+              <p className="empty-state">No se encontraron registros de esta persona en la red humanitaria. ✅</p>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {redAyudaSearchResults.map((r) => (
+                  <div key={r.id} className="verify-row ok" style={{ flexDirection: 'column', alignItems: 'flex-start', padding: 12, gap: 4 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%', alignItems: 'center' }}>
+                      <span style={{ fontWeight: 700, fontSize: '0.9rem' }}>🧑 {r.person_name}</span>
+                      <span className={`badge ${r.record_type === 'paciente_hospitalizado' ? 'adquirido' : 'critico'}`} style={{ textTransform: 'none' }}>
+                        {r.record_type === 'paciente_hospitalizado' ? '🏥 Hospitalizado' : '🚨 Desaparecido'}
+                      </span>
+                    </div>
+                    <div style={{ fontSize: '0.8rem', color: 'var(--text-2)' }}>
+                      {r.cedula && <span><b>Cédula:</b> {r.cedula} · </span>}
+                      {r.hospital && <span><b>Centro de Salud:</b> {r.hospital} ({r.city}) · </span>}
+                      <span><b>Estatus:</b> {r.status}</span>
+                    </div>
+                    <p style={{ fontSize: '0.8rem', margin: '4px 0 0 0', color: 'var(--text-1)' }}>
+                      📝 {r.detail} {r.contacto && `· Contacto: ${r.contacto}`}
+                    </p>
+                    <span style={{ fontSize: '0.7rem', color: 'var(--text-3)', alignSelf: 'flex-end', marginTop: 2 }}>
+                      Fuente: {r.source_name}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="panel">
