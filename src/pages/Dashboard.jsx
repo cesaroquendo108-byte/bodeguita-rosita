@@ -33,7 +33,7 @@ export default function Dashboard() {
           {rates?.rate && (
             <div className="org-chip" style={{ marginLeft: 8 }}>
               💱 Tasa BCV: <b>Bs. {fmt(rates.rate)}</b> / USD
-              <span style={{ color: 'var(--text-3)', fontSize: '0.72rem' }}>({rates.date} · {rates.source})</span>
+              <span style={{ color: 'var(--text-3)', fontSize: '0.72rem' }}> ({rates.date})</span>
             </div>
           )}
         </div>
