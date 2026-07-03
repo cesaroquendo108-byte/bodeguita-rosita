@@ -50,6 +50,7 @@ export default function Census() {
   const [required, setRequired] = useState({});
   const [passForm, setPassForm] = useState(null); // { childId }
   const [kitForm, setKitForm] = useState(null); // { personId }
+  const [cedulaLookup, setCedulaLookup] = useState({ nac: 'V', loading: false, msg: '', ok: false });
 
   const filtered = useMemo(() => {
     if (!query.trim()) return people;
@@ -66,6 +67,24 @@ export default function Census() {
       setForm((prev) => ({ ...prev, [field]: dataUrl }));
     } catch (err) {
       console.error('Error al comprimir foto:', err);
+    }
+  };
+
+  const buscarCedula = async () => {
+    const digits = String(form.ci).replace(/\D/g, '');
+    if (!digits) { setCedulaLookup((s) => ({ ...s, msg: 'Escribe la cédula primero.', ok: false })); return; }
+    setCedulaLookup((s) => ({ ...s, loading: true, msg: '', ok: false }));
+    try {
+      const r = await fetch(`/api/cedula?nacionalidad=${cedulaLookup.nac}&cedula=${digits}`);
+      const d = await r.json();
+      if (d.status === 200) {
+        setForm((f) => ({ ...f, name: d.nombre, ci: d.cedula }));
+        setCedulaLookup((s) => ({ ...s, loading: false, ok: true, msg: `✓ ${d.nombre}${d.estado ? ` · ${d.estado}` : ''}` }));
+      } else {
+        setCedulaLookup((s) => ({ ...s, loading: false, ok: false, msg: `⚠ ${d.error || 'No se pudo consultar.'}` }));
+      }
+    } catch {
+      setCedulaLookup((s) => ({ ...s, loading: false, ok: false, msg: '⚠ Sin conexión con el servicio de cédula.' }));
     }
   };
 
@@ -163,7 +182,21 @@ export default function Census() {
             <div className="form-row">
               <div className="field" style={{ gridColumn: 'span 2' }}><label>Nombre completo</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus /></div>
               <div className="field"><label>Edad</label><input type="number" inputMode="numeric" min="0" max="120" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
-              <div className="field"><label>Cédula (C.I.)</label><input inputMode="numeric" value={form.ci} onChange={(e) => setForm({ ...form, ci: e.target.value })} placeholder="12.345.678 o —" /></div>
+              <div className="field">
+                <label>Cédula (C.I.) — 🔍 busca el nombre en el CNE</label>
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <select value={cedulaLookup.nac} onChange={(e) => setCedulaLookup((s) => ({ ...s, nac: e.target.value }))} style={{ flex: '0 0 58px' }}>
+                    <option>V</option><option>E</option>
+                  </select>
+                  <input inputMode="numeric" value={form.ci} onChange={(e) => setForm({ ...form, ci: e.target.value })} placeholder="12345678" style={{ flex: 1 }} />
+                  <button type="button" className="btn-ghost" onClick={buscarCedula} disabled={cedulaLookup.loading} title="Autocompletar nombre desde el CNE" style={{ flex: '0 0 auto', padding: '0 12px' }}>
+                    {cedulaLookup.loading ? '…' : '🔍'}
+                  </button>
+                </div>
+                {cedulaLookup.msg && (
+                  <div style={{ marginTop: 5, fontSize: '0.72rem', color: cedulaLookup.ok ? 'var(--low)' : 'var(--critical)' }}>{cedulaLookup.msg}</div>
+                )}
+              </div>
               <div className="field"><label>Sexo</label><select value={form.sex} onChange={(e) => setForm({ ...form, sex: e.target.value })}>{SEXES.map((s) => <option key={s}>{s}</option>)}</select></div>
               <div className="field"><label>Afectación</label><select value={form.condition} onChange={(e) => setForm({ ...form, condition: e.target.value })}>{CONDITIONS.map((c) => <option key={c}>{c}</option>)}</select></div>
               <div className="field" style={{ gridColumn: 'span 2' }}><label>Medicación específica</label><input value={form.medication} onChange={(e) => setForm({ ...form, medication: e.target.value })} placeholder='Ej: Losartán 50mg, o "Ninguna"' /></div>
