@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import { useArocha } from '../context/ArochaContext';
-import { CATEGORIES, RECIPES } from '../data/mockData';
+import { CATEGORIES } from '../data/mockData';
 
 export default function Dashboard() {
-  const { org, stats, inventory, requirements, planner, demographics, navigate, role, rates, expiringItems, buildWhatsAppReport } = useArocha();
+  const { org, stats, inventory, requirements, planner, demographics, navigate, role, rates, expiringItems, buildWhatsAppReport, recipes } = useArocha();
   const [copied, setCopied] = useState(false);
 
   const lowItems = inventory.filter((i) => Number(i.stock) < Number(i.goal) * 0.25);
@@ -148,7 +148,7 @@ export default function Dashboard() {
           ) : (
             Object.entries(planner).slice(0, 5).map(([key, cell]) => {
               const [day, meal] = key.split('|');
-              const recipe = RECIPES.find((r) => r.id === cell.recipeId);
+              const recipe = recipes.find((r) => r.id === cell.recipeId);
               return (
                 <div className="verify-row ok" key={key}>
                   <span className="name">{day} · {meal}</span>

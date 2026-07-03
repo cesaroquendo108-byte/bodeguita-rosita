@@ -1,12 +1,28 @@
 import { useState } from 'react';
 import { useArocha } from '../context/ArochaContext';
-import { DAYS, MEALS, RECIPES } from '../data/mockData';
+import { DAYS, MEALS } from '../data/mockData';
 
 export default function Planner() {
-  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role } = useArocha();
+  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role, recipes, addRecipe } = useArocha();
   const [editingCell, setEditingCell] = useState(null); // { day, meal }
   const [report, setReport] = useState(null);
   const [generated, setGenerated] = useState(0);
+  const [showRecipeForm, setShowRecipeForm] = useState(false);
+  const [recipeName, setRecipeName] = useState('');
+  const [recipeIngredients, setRecipeIngredients] = useState([{ name: '', grams: 50 }]);
+
+  const handleCreateRecipe = (e) => {
+    e.preventDefault();
+    if (!recipeName.trim()) return;
+    const cleanIngredients = recipeIngredients
+      .map((i) => ({ name: i.name.trim(), grams: Number(i.grams) || 0 }))
+      .filter((i) => i.name && i.grams > 0);
+    if (cleanIngredients.length === 0) return;
+    addRecipe({ name: recipeName.trim(), ingredients: cleanIngredients });
+    setRecipeName('');
+    setRecipeIngredients([{ name: '', grams: 50 }]);
+    setShowRecipeForm(false);
+  };
 
   const generateRequirements = () => {
     const created = createRequirementsFromReport(report);
@@ -14,7 +30,7 @@ export default function Planner() {
   };
 
   const totalPeople = Math.max(1, demographics.total);
-  const recipeById = (id) => RECIPES.find((r) => r.id === id);
+  const recipeById = (id) => recipes.find((r) => r.id === id);
 
   const pickRecipe = (recipeId) => {
     setMeal(editingCell.day, editingCell.meal, recipeId);
@@ -85,12 +101,82 @@ export default function Planner() {
       )}
 
       <div className="panel">
-        <h3 className="panel-title">📖 Recetas de contingencia (por persona)</h3>
+        <h3 className="panel-title" style={{ display: 'flex', alignItems: 'center', width: '100%', gap: 8, flexWrap: 'wrap' }}>
+          <span>📖 Recetas de contingencia (por persona)</span>
+          {can('add') && (
+            <button className="btn-primary btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setShowRecipeForm(!showRecipeForm)}>
+              {showRecipeForm ? '✕ Cerrar' : '+ Nueva receta'}
+            </button>
+          )}
+        </h3>
+
+        {showRecipeForm && can('add') && (
+          <div style={{ marginTop: 14, marginBottom: 14, borderBottom: '1px solid var(--border)', paddingBottom: 20 }}>
+            <form onSubmit={handleCreateRecipe}>
+              <div className="field" style={{ marginBottom: 14 }}>
+                <label>Nombre de la receta</label>
+                <input value={recipeName} onChange={(e) => setRecipeName(e.target.value)} placeholder="Ej: Arroz con carne desmechada" required />
+              </div>
+              <div style={{ marginBottom: 14 }}>
+                <label style={{ fontSize: '0.8rem', fontWeight: 600, color: 'var(--text-2)', display: 'block', marginBottom: 6 }}>Ingredientes (por persona)</label>
+                {recipeIngredients.map((ing, idx) => (
+                  <div key={idx} style={{ display: 'flex', gap: 8, marginBottom: 8, alignItems: 'center' }}>
+                    <input
+                      style={{ flex: 1, background: 'var(--bg)', border: '1px solid var(--border-strong)', color: 'var(--text-1)', borderRadius: 7, padding: '8px 12px' }}
+                      value={ing.name}
+                      onChange={(e) => {
+                        const next = [...recipeIngredients];
+                        next[idx].name = e.target.value;
+                        setRecipeIngredients(next);
+                      }}
+                      placeholder="Nombre del ingrediente (ej: Arroz 1kg)"
+                      required
+                    />
+                    <input
+                      type="number"
+                      style={{ width: 100, background: 'var(--bg)', border: '1px solid var(--border-strong)', color: 'var(--text-1)', borderRadius: 7, padding: '8px 12px' }}
+                      value={ing.grams}
+                      onChange={(e) => {
+                        const next = [...recipeIngredients];
+                        next[idx].grams = e.target.value;
+                        setRecipeIngredients(next);
+                      }}
+                      placeholder="Gramos"
+                      min="1"
+                      required
+                    />
+                    <span style={{ fontSize: '0.82rem', color: 'var(--text-3)' }}>gramos</span>
+                    {recipeIngredients.length > 1 && (
+                      <button
+                        type="button"
+                        className="btn-ghost"
+                        style={{ color: 'var(--critical)', minHeight: 38, padding: '0 8px' }}
+                        onClick={() => setRecipeIngredients(recipeIngredients.filter((_, i) => i !== idx))}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="btn-ghost btn-sm"
+                  style={{ marginTop: 6 }}
+                  onClick={() => setRecipeIngredients([...recipeIngredients, { name: '', grams: 50 }])}
+                >
+                  ➕ Añadir ingrediente
+                </button>
+              </div>
+              <button type="submit" className="btn-primary">Guardar Receta</button>
+            </form>
+          </div>
+        )}
+
         <div className="table-wrap">
           <table className="data">
             <thead><tr><th>Receta</th><th>Ingredientes por porción</th></tr></thead>
             <tbody>
-              {RECIPES.map((r) => (
+              {recipes.map((r) => (
                 <tr key={r.id}>
                   <td style={{ fontWeight: 600 }}>{r.name}</td>
                   <td style={{ color: 'var(--text-2)', fontSize: '0.82rem' }}>
@@ -139,7 +225,7 @@ export default function Planner() {
             <p style={{ color: 'var(--text-2)', fontSize: '0.84rem', marginBottom: 14 }}>
               Elige una receta — el sistema multiplica los ingredientes por las {totalPeople} persona(s) del censo.
             </p>
-            {RECIPES.map((r) => (
+            {recipes.map((r) => (
               <button
                 key={r.id}
                 className="btn-ghost"

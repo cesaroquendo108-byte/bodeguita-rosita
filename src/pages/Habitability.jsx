@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { useArocha } from '../context/ArochaContext';
 
 export default function Habitability() {
-  const { habitability: h, updateHabitability, updateBathroom, gasDaysLeft, demographics, can, findDuplicateRequirement, addRequirement } = useArocha();
+  const { habitability: h, updateHabitability, updateBathroom, addBathroom, deleteBathroom, gasDaysLeft, demographics, can, findDuplicateRequirement, addRequirement } = useArocha();
+  const [newBathName, setNewBathName] = useState('');
   const editable = can('edit');
 
   const requestCistern = () => {
@@ -65,11 +67,11 @@ export default function Habitability() {
       <div className="panel">
         <h3 className="panel-title">🚻 Baños y duchas</h3>
         {(h.bathrooms || []).map((b) => (
-          <div className={`verify-row ${b.status === 'Operativo' ? 'ok' : 'fail'}`} key={b.id} style={{ flexWrap: 'wrap' }}>
+          <div className={`verify-row ${b.status === 'Operativo' ? 'ok' : 'fail'}`} key={b.id} style={{ flexWrap: 'wrap', alignItems: 'center' }}>
             <span className="name">{b.name}</span>
             {b.note && <span className="detail">{b.note}</span>}
             {editable ? (
-              <span style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+              <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, alignItems: 'center' }}>
                 <select className="select" value={b.status} onChange={(e) => updateBathroom(b.id, { status: e.target.value })}>
                   <option>Operativo</option>
                   <option>Dañado</option>
@@ -77,12 +79,27 @@ export default function Habitability() {
                 </select>
                 <input placeholder="nota (ej: fuga)" defaultValue={b.note} onBlur={(e) => updateBathroom(b.id, { note: e.target.value })}
                   style={{ background: 'var(--bg)', border: '1px solid var(--border-strong)', color: 'var(--text-1)', borderRadius: 7, padding: '6px 10px', width: 150 }} />
+                <button className="btn-ghost" style={{ color: 'var(--critical)', padding: '0 8px', minWidth: 32, minHeight: 36, display: 'grid', placeItems: 'center' }} onClick={() => deleteBathroom(b.id)}>🗑️</button>
               </span>
             ) : (
               <span className={`badge ${b.status === 'Operativo' ? 'adquirido' : 'critico'}`} style={{ marginLeft: 'auto' }}>{b.status}</span>
             )}
           </div>
         ))}
+
+        {editable && (
+          <form onSubmit={(e) => { e.preventDefault(); if (newBathName.trim()) { addBathroom(newBathName.trim()); setNewBathName(''); } }}
+            style={{ display: 'flex', gap: 8, marginTop: 14, borderTop: '1px solid var(--border)', paddingTop: 14 }}>
+            <input 
+              value={newBathName} 
+              onChange={(e) => setNewBathName(e.target.value)} 
+              placeholder="Ej: Ducha 3 / Baño del personal" 
+              style={{ flex: 1, background: 'var(--bg)', border: '1px solid var(--border-strong)', color: 'var(--text-1)', borderRadius: 7, padding: '8px 12px' }}
+              required
+            />
+            <button type="submit" className="btn-primary btn-sm">➕ Añadir Baño/Ducha</button>
+          </form>
+        )}
       </div>
     </>
   );

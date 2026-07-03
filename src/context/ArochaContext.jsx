@@ -77,6 +77,7 @@ export function ArochaProvider({ children }) {
   const [assets, setAssets] = useLocalStorage('arocha_assets', mockAssets);
   const [exitPasses, setExitPasses] = useLocalStorage('arocha_exit_passes', []);
   const [kits, setKits] = useLocalStorage('arocha_kits', []);
+  const [recipes, setRecipes] = useLocalStorage('arocha_recipes', RECIPES);
   const [demoUser, setDemoUser] = useLocalStorage('arocha_demo_user', null);
   const [manualRate, setManualRate] = useLocalStorage('arocha_manual_rate', null);
 
@@ -273,7 +274,7 @@ export function ArochaProvider({ children }) {
     requirements: setRequirements, planner: setPlanner, plannerLocked: setPlannerLocked,
     people: setPeople, medsLog: setMedsLog, activities: setActivities,
     habitability: setHabitability, logbook: setLogbook, shifts: setShifts,
-    assets: setAssets, exitPasses: setExitPasses, kits: setKits,
+    assets: setAssets, exitPasses: setExitPasses, kits: setKits, recipes: setRecipes,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), []);
 
@@ -288,6 +289,7 @@ export function ArochaProvider({ children }) {
       const current = {
         wallet: transactions, inventory, movements, requirements, planner, plannerLocked,
         people, medsLog, activities, habitability, logbook, shifts, assets, exitPasses, kits,
+        recipes,
       };
       for (const name of Object.keys(setterMap)) {
         try {
@@ -333,6 +335,7 @@ export function ArochaProvider({ children }) {
   useDatasetSync(connected, online, 'assets', assets, hydrated, lastRemote, timers, reportSync);
   useDatasetSync(connected, online, 'exitPasses', exitPasses, hydrated, lastRemote, timers, reportSync);
   useDatasetSync(connected, online, 'kits', kits, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'recipes', recipes, hydrated, lastRemote, timers, reportSync);
 
   // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
@@ -505,7 +508,7 @@ export function ArochaProvider({ children }) {
     const totalPeople = Math.max(1, demographics.presentCount);
     const gramsNeeded = {};
     Object.values(planner).forEach((cell) => {
-      const recipe = RECIPES.find((r) => r.id === cell.recipeId);
+      const recipe = recipes.find((r) => r.id === cell.recipeId);
       if (!recipe) return;
       recipe.ingredients.forEach((ing) => {
         gramsNeeded[ing.name] = (gramsNeeded[ing.name] || 0) + ing.grams * totalPeople;
@@ -526,7 +529,7 @@ export function ArochaProvider({ children }) {
         ok: Boolean(item) && ok,
       };
     });
-  }, [planner, inventory, demographics.presentCount]);
+  }, [planner, inventory, demographics.presentCount, recipes]);
 
   const createRequirementsFromReport = useCallback((report) => {
     let created = 0;
@@ -611,6 +614,24 @@ export function ArochaProvider({ children }) {
     setHabitability((prev) => ({
       ...prev,
       bathrooms: (prev.bathrooms || []).map((b) => (b.id === id ? { ...b, ...patch } : b)),
+    }));
+  }, [setHabitability]);
+
+  const addRecipe = useCallback((newRecipe) => {
+    setRecipes((prev) => [...prev, { ...newRecipe, id: `rec-${Date.now()}` }]);
+  }, [setRecipes]);
+
+  const addBathroom = useCallback((name) => {
+    setHabitability((prev) => ({
+      ...prev,
+      bathrooms: [...(prev.bathrooms || []), { id: `bath-${Date.now()}`, name, status: 'Operativo', note: '' }],
+    }));
+  }, [setHabitability]);
+
+  const deleteBathroom = useCallback((id) => {
+    setHabitability((prev) => ({
+      ...prev,
+      bathrooms: (prev.bathrooms || []).filter((b) => b.id !== id),
     }));
   }, [setHabitability]);
   const gasDaysLeft = useMemo(() => {
@@ -836,11 +857,12 @@ export function ArochaProvider({ children }) {
     movements, applyMovement,
     requirements, addRequirement, updateRequirement, deleteRequirement, findDuplicateRequirement,
     planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, plannerLocked, togglePlannerLock,
+    recipes, addRecipe,
     people, demographics, addPerson, updatePerson, deletePerson,
     medicineStatusFor, requireMedicine, medDoseToday, registerMedDose, medsLog,
     hygieneDemand, addHygieneDeficitToRequirements,
     expiringItems, buildWhatsAppReport,
-    habitability, updateHabitability, updateBathroom, gasDaysLeft,
+    habitability, updateHabitability, updateBathroom, addBathroom, deleteBathroom, gasDaysLeft,
     logbook, addLogEntry,
     shifts, assignShift, removeFromShift,
     assets, loanAsset, returnAsset, addAsset,
