@@ -54,22 +54,25 @@ export default async function handler(req, res) {
   }
 
   const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : (req.body || {});
-  const imageUrl = toDataUrl(body.image);
-  if (!imageUrl) return res.status(400).json({ ok: false, error: 'Envía { image } (dataURL, base64 o URL).' });
+  const imageUrl = body.image ? toDataUrl(body.image) : null;
+  const audioB64 = body.audio || null; // base64 puro
+  const audioFmt = body.audioFormat || 'ogg';
+  if (!imageUrl && !audioB64) return res.status(400).json({ ok: false, error: 'Envía { image } o { audio }.' });
 
-  const prompt = `Eres el asistente de inventario de un refugio de damnificados en Venezuela. Analiza esta FACTURA o NOTA DE ENTREGA y extrae los renglones de bienes/insumos recibidos.
+  const prompt = `Eres el asistente de inventario de un refugio de damnificados en Venezuela. Analiza esta ${audioB64 ? 'NOTA DE VOZ (transcríbela) donde dictan' : 'FACTURA o NOTA DE ENTREGA con'} los bienes/insumos recibidos y extrae los renglones.
 Devuelve SOLO un JSON válido con esta forma exacta:
 {"items":[{"name":"...","qty":0,"unit":"unidades","category":"..."}],"ente":"...","nota":"..."}
 Reglas: name = nombre corto en español (sin códigos). qty = cantidad numérica (si no hay, 1). unit = unidades/kg/litros/paquetes/cajas/bultos/rollos según aplique. category debe ser una de: ${CATS.join(', ')}. "ente" = quién entrega (si aparece). "nota" = número de nota de entrega si aparece. No inventes renglones.`;
+
+  const content = [{ type: 'text', text: prompt }];
+  if (imageUrl) content.push({ type: 'image_url', image_url: { url: imageUrl } });
+  if (audioB64) content.push({ type: 'input_audio', input_audio: { data: audioB64, format: audioFmt } });
 
   let aiText;
   try {
     const r = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
       model: MODEL,
-      messages: [{ role: 'user', content: [
-        { type: 'text', text: prompt },
-        { type: 'image_url', image_url: { url: imageUrl } },
-      ] }],
+      messages: [{ role: 'user', content }],
       temperature: 0,
       max_tokens: 1500,
     }, {
