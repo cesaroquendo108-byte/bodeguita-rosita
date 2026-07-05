@@ -388,7 +388,7 @@ button:active, .stat-card:active, .meal-cell:active, .org-card:active {
 /* ============================================================
    REDISEÑO "Calma y Dignidad" — overrides tema claro
    ============================================================ */
-body { background: var(--bg); color: var(--text-1); }
+body { background: var(--bg); color: var(--text-1); font-family: 'Public Sans', 'Lato', 'Outfit', system-ui, sans-serif; }
 h1, h2, h3, .page-title, .panel-title { letter-spacing: -0.02em; }
 
 /* Sidebar oscuro (azul pizarra) sobre app clara */
