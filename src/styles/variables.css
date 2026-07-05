@@ -1,57 +1,61 @@
 /* ============================================================
-   AROCHA — Design tokens (FINVE style)
+   AROCHA — Design tokens · Rediseño "Calma y Dignidad"
+   (ACNUR/UNHCR + Crisis Text Line) — tema claro
    ============================================================ */
 :root {
-  /* Marca (paleta Finve app) */
-  --accent: #fb9e1d;        /* naranja financiero vibrante */
-  --accent-light: #ffb229;  /* hover / foco */
-  --accent-dark: #fb8c12;   /* activos / realce */
-  --accent-ink: #090c10;    /* texto sobre naranja */
+  /* Marca — Azul ACNUR (protección y resguardo) */
+  --accent: #0072BC;        /* azul institucional */
+  --accent-light: #2b8fd6;  /* realce / links */
+  --accent-dark: #1e3a8a;   /* hover profundo */
+  --accent-ink: #ffffff;    /* texto sobre azul */
 
-  /* Fondos */
-  --bg: #090c10;            /* global */
-  --card: #131720;          /* tarjetas y bloques */
-  --card-2: #1a202c;        /* superficies secundarias */
-  --border: #1a202c;
-  --border-strong: #27303f;
+  /* Fondos — neutralidad acogedora */
+  --bg: #f4f7f6;            /* gris-menta muy pálido */
+  --card: #ffffff;          /* tarjetas blancas */
+  --card-2: #f1f5f9;        /* superficies secundarias */
+  --border: #e6ebef;
+  --border-strong: #cbd5e1;
 
-  /* Texto */
-  --text-1: #ffffff;
-  --text-2: #aeb6c2;
-  --text-3: #6b7280;
+  /* Sidebar oscuro (azul pizarra) */
+  --bg-sidebar: #0f172a;
+
+  /* Texto — Slate Teal legible */
+  --text-1: #244c5a;        /* principal */
+  --text-2: #5b6b7a;        /* soporte */
+  --text-3: #94a3b8;        /* metadatos */
 
   /* Estados / urgencias */
-  --critical: #ff4d4d;
-  --critical-bg: rgba(255, 77, 77, 0.12);
-  --critical-border: rgba(255, 77, 77, 0.35);
-  --high: #fb9e1d;
-  --high-bg: rgba(251, 158, 29, 0.12);
-  --high-border: rgba(251, 158, 29, 0.35);
-  --medium: #ffc247;
-  --medium-bg: rgba(255, 194, 71, 0.12);
-  --medium-border: rgba(255, 194, 71, 0.35);
-  --low: #00c49a;
-  --low-bg: rgba(0, 196, 154, 0.12);
-  --low-border: rgba(0, 196, 154, 0.35);
-  --info: #38bdf8;
-  --info-bg: rgba(56, 189, 248, 0.12);
-  --info-border: rgba(56, 189, 248, 0.35);
+  --critical: #ef3346;
+  --critical-bg: #fdebec;
+  --critical-border: rgba(239, 51, 70, 0.30);
+  --high: #ea580c;
+  --high-bg: #fff1e9;
+  --high-border: rgba(234, 88, 12, 0.30);
+  --medium: #d97706;
+  --medium-bg: #fff9e5;
+  --medium-border: rgba(217, 119, 6, 0.30);
+  --low: #15926b;
+  --low-bg: #e6f7f0;
+  --low-border: rgba(50, 193, 137, 0.35);
+  --info: #0284c7;
+  --info-bg: #e0f2fe;
+  --info-border: rgba(2, 132, 199, 0.30);
 
   /* Finanzas */
-  --income: #00c49a;
-  --expense: #ff4d4d;
+  --income: #15926b;
+  --expense: #ef3346;
 
-  /* Glass */
-  --glass-bg: rgba(19, 23, 32, 0.85);
+  /* Glass (barra inferior móvil, clara) */
+  --glass-bg: rgba(255, 255, 255, 0.88);
   --glass-blur: blur(12px);
 
   /* Layout */
-  --radius: 14px;
-  --radius-sm: 9px;
+  --radius: 12px;
+  --radius-sm: 8px;
   --radius-pill: 999px;
-  --shadow: 0 10px 34px rgba(0, 0, 0, 0.45);
+  --shadow: 0 4px 6px -1px rgba(36, 76, 90, 0.06), 0 2px 4px -2px rgba(36, 76, 90, 0.05);
   --sidebar-w: 228px;
 
-  font-family: 'Outfit', system-ui, sans-serif;
-  color-scheme: dark;
+  font-family: 'Public Sans', 'Lato', 'Outfit', system-ui, sans-serif;
+  color-scheme: light;
 }

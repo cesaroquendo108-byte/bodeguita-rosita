@@ -384,3 +384,52 @@ button:active, .stat-card:active, .meal-cell:active, .org-card:active {
   .qr-label .qr-code, .qr-label .qr-name, .qr-label .qr-meta { color: #000 !important; }
   .qr-grid { grid-template-columns: repeat(4, 1fr); }
 }
+
+/* ============================================================
+   REDISEÑO "Calma y Dignidad" — overrides tema claro
+   ============================================================ */
+body { background: var(--bg); color: var(--text-1); }
+h1, h2, h3, .page-title, .panel-title { letter-spacing: -0.02em; }
+
+/* Sidebar oscuro (azul pizarra) sobre app clara */
+.sidebar { background: var(--bg-sidebar); border-right: 1px solid #1e293b; }
+.side-brand .name { color: #fff; }
+.side-brand .sub { color: #94a3b8; }
+.side-link { color: #cbd5e1; }
+.side-link:hover { color: #fff; background: rgba(255, 255, 255, 0.08); }
+.side-link.active { color: #fff; background: var(--accent); font-weight: 700; }
+.side-footer { border-top: 1px solid #1e293b; }
+.side-user .avatar { background: #1e293b; }
+.side-user .who b { color: #fff; }
+.side-user .who span { color: #94a3b8; }
+.btn-logout { background: #1e293b; color: #cbd5e1; border-color: #334155; }
+.btn-logout:hover { color: #fff; border-color: var(--critical); }
+
+/* Barra inferior móvil clara */
+.bottom-nav { background: var(--glass-bg); border-top: 1px solid var(--border); }
+.bottom-nav button { color: var(--text-3); }
+.bottom-nav button.active { color: var(--accent); }
+
+/* Tarjetas: sombra difusa (sin bordes duros) */
+.panel, .stat-card, .card { box-shadow: var(--shadow); }
+.stat-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 8px 18px -6px rgba(0, 114, 188, 0.20); }
+table.data tr:hover td { background: var(--accent-light); background: rgba(0, 114, 188, 0.05); }
+
+/* Botones: retroalimentación táctil */
+.btn-primary { box-shadow: 0 2px 5px rgba(0, 114, 188, 0.25); }
+.btn-primary:hover { background: var(--accent-dark); transform: translateY(-1px); }
+.btn-primary:active { transform: translateY(1px); }
+
+/* Inputs: anillo de foco azul */
+.field input:focus, .field select:focus, input:focus, select:focus, textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(0, 114, 188, 0.15);
+}
+
+/* Entrada de paneles con fade-in suave */
+.panel, .stat-card { animation: fadeInUp 0.3s ease-out; }
+@keyframes fadeInUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+/* Alertas críticas: pulso gentil (sin parpadeo chillón) */
+.blink { animation: gentlePulse 2s ease-in-out infinite; }
+@keyframes gentlePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.85; } }
