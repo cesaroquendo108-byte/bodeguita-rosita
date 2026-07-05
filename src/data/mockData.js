@@ -85,12 +85,13 @@ const item = (name, category, unit, stock, opts = {}) => ({
 });
 
 export const mockInventory = [
-  // === Donación China (04/07) ===
-  item('Papel higiénico (rollos)', 'Higiene', 'rollos', 336, { ente: 'Donación China' }),
-  item('Refresco 2L', 'Bebidas', 'botellas', 30, { ente: 'Donación China' }),
-  item('Arroz (paquete 1kg)', 'Alimentos', 'paquetes', 96, { ente: 'Donación China', gpu: 1000 }),
-  item('Harina Juana (paquete 1kg)', 'Alimentos', 'paquetes', 120, { ente: 'Donación China', gpu: 1000 }),
-  item('Agua mineral', 'Agua', 'litros', 7, { ente: 'Donación China' }),
+  // === Comerciantes de Petare (02/07/2026) ===
+  item('Papel higiénico (rollos)', 'Higiene', 'rollos', 336, { ente: 'Comerciantes de Petare' }),
+  item('Refresco 2L', 'Bebidas', 'botellas', 30, { ente: 'Comerciantes de Petare' }),
+  item('Arroz (paquete 1kg)', 'Alimentos', 'paquetes', 96, { ente: 'Comerciantes de Petare', gpu: 1000 }),
+  item('Harina Juana (paquete 1kg)', 'Alimentos', 'paquetes', 120, { ente: 'Comerciantes de Petare', gpu: 1000 }),
+  item('Agua mineral', 'Agua', 'litros', 7, { ente: 'Comerciantes de Petare' }),
+  item('Agua mineral (1.5L)', 'Agua', 'botellas', 11, { ente: 'Comerciantes de Petare' }), // 12 recibidas, 1 despachada
 
   // === CORPOELEC — Nota de Entrega 2026-215 / 2026-216 (bienes del estado) ===
   item('Juegos de sábanas individuales', 'Lencería', 'juegos', 50, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),

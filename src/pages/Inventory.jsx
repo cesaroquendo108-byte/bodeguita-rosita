@@ -3,6 +3,7 @@ import { useArocha } from '../context/ArochaContext';
 import { CATEGORIES, UNITS, ENTES } from '../data/mockData';
 import VenezuelaSelectors from '../components/VenezuelaSelectors';
 import { exportToCSV, exportToExcel } from '../utils/csv';
+import pb from '../pocketbase';
 
 const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, ente: 'Otro', isStateAsset: false, notaEntrega: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', expiryDate: '' };
 
@@ -15,6 +16,34 @@ export default function Inventory() {
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
   const [catFilter, setCatFilter] = useState('Todas');
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanItems, setScanItems] = useState(null);
+  const [scanMsg, setScanMsg] = useState('');
+
+  const handleScanFile = async (e) => {
+    const file = e.target.files[0]; e.target.value = '';
+    if (!file) return;
+    setScanBusy(true); setScanItems(null); setScanMsg('');
+    try {
+      const dataUrl = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(file); });
+      const resp = await fetch('/api/arocha/scan-invoice', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: pb.authStore.token || '' },
+        body: JSON.stringify({ image: dataUrl, commit: false }),
+      });
+      const d = await resp.json();
+      if (!d.ok) setScanMsg(`⚠ ${d.error || 'No se pudo leer la factura.'}${pb.authStore.token ? '' : ' (inicia sesión con tu cuenta real, no demo)'}`);
+      else { setScanItems({ ente: d.ente, nota: d.nota, items: d.items || [] }); if (!(d.items || []).length) setScanMsg('No detecté renglones en la imagen.'); }
+    } catch (err) { setScanMsg(`⚠ ${err.message}`); }
+    finally { setScanBusy(false); }
+  };
+  const confirmScan = () => {
+    const { ente, nota, items } = scanItems;
+    items.forEach((it) => addInventoryItem({ name: it.name, category: it.category, unit: it.unit, stock: it.qty, goal: it.qty, ente: ente || 'Otro', notaEntrega: nota || '' }));
+    setScanMsg(`✓ ${items.length} renglón(es) agregados al inventario.`);
+    setScanItems(null);
+    setTimeout(() => setScanMsg(''), 4000);
+  };
 
   const filtered = useMemo(
     () => inventory.filter((i) => catFilter === 'Todas' || i.category === catFilter),
@@ -74,11 +103,41 @@ export default function Inventory() {
           </p>
         </div>
         {canEditInventory && (
-          <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
-            {showForm ? '✕ Cerrar' : '+ Nuevo insumo'}
-          </button>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <label className="btn-ghost" style={{ cursor: scanBusy ? 'wait' : 'pointer', margin: 0, display: 'inline-flex', alignItems: 'center' }}>
+              {scanBusy ? '🧾 Leyendo factura…' : '📸 Escanear factura (IA)'}
+              <input type="file" accept="image/*" capture="environment" onChange={handleScanFile} style={{ display: 'none' }} disabled={scanBusy} />
+            </label>
+            <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
+              {showForm ? '✕ Cerrar' : '+ Nuevo insumo'}
+            </button>
+          </div>
         )}
       </div>
+
+      {scanMsg && <div className={`badge ${scanMsg.startsWith('✓') ? 'adquirido' : 'critico'}`} style={{ display: 'block', marginBottom: 12, textTransform: 'none', padding: 10 }}>{scanMsg}</div>}
+      {scanItems && (
+        <div className="panel" style={{ borderColor: 'var(--accent-dark)' }}>
+          <h3 className="panel-title">🧾 Factura leída por IA {scanItems.ente ? `· ${scanItems.ente}` : ''} {scanItems.nota ? `· nota ${scanItems.nota}` : ''}</h3>
+          <div className="table-wrap">
+            <table className="data">
+              <thead><tr><th>Renglón</th><th>Cant.</th><th>Unidad</th><th>Categoría</th></tr></thead>
+              <tbody>
+                {scanItems.items.map((it, ix) => (
+                  <tr key={ix}>
+                    <td style={{ fontWeight: 600 }}>{it.name}</td>
+                    <td>{it.qty}</td><td>{it.unit}</td><td>{it.category}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
+            <button className="btn-primary" onClick={confirmScan}>✓ Agregar {scanItems.items.length} al inventario</button>
+            <button className="btn-ghost" onClick={() => setScanItems(null)}>Cancelar</button>
+          </div>
+        </div>
+      )}
 
       {showForm && canEditInventory && (
         <div className="panel">
