@@ -11,6 +11,7 @@ export const NAV_ITEMS = [
   { id: 'habitability', label: 'Colegio', ico: '🏫' },
   { id: 'logbook', label: 'Novedades', ico: '📓' },
   { id: 'shifts', label: 'Guardias', ico: '🗓️' },
+  { id: 'psicologia', label: 'Psicología', ico: '🧠' },
   { id: 'activities', label: 'Recreación', ico: '🎨' },
   { id: 'audit', label: 'Auditoría', ico: '🧾' },
 ];

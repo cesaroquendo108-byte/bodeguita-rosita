@@ -14,6 +14,7 @@ import LogBook from './pages/LogBook';
 import Shifts from './pages/Shifts';
 import AuditReport from './pages/AuditReport';
 import Roles from './pages/Roles';
+import PsychologicalAssistance from './pages/PsychologicalAssistance';
 
 export default function App() {
   const { user, view } = useArocha();
@@ -37,6 +38,7 @@ export default function App() {
         {view === 'shifts' && <Shifts />}
         {view === 'audit' && <AuditReport />}
         {view === 'roles' && <Roles />}
+        {view === 'psicologia' && <PsychologicalAssistance />}
       </main>
     </div>
   );

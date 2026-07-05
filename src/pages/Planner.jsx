@@ -3,13 +3,14 @@ import { useArocha } from '../context/ArochaContext';
 import { DAYS, MEALS } from '../data/mockData';
 
 export default function Planner() {
-  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role, recipes, addRecipe, inventory } = useArocha();
-  const [editingCell, setEditingCell] = useState(null); // { day, meal }
+  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role, recipes, addRecipe, inventory, supplyDuration } = useArocha();
+  const [editingCell, setEditingCell] = useState(null);
   const [report, setReport] = useState(null);
   const [generated, setGenerated] = useState(0);
   const [showRecipeForm, setShowRecipeForm] = useState(false);
   const [recipeName, setRecipeName] = useState('');
   const [recipeIngredients, setRecipeIngredients] = useState([{ name: '', grams: 50 }]);
+  const [showSupply, setShowSupply] = useState(false);
 
   const handleCreateRecipe = (e) => {
     e.preventDefault();
@@ -51,6 +52,12 @@ export default function Planner() {
 
   const runVerify = () => { setReport(verifyWeeklySupply()); setGenerated(0); };
 
+  const sd = supplyDuration;
+  const catIcons = {
+    'Alimentos': '🥫', 'Proteínas y Lácteos': '🥩', 'Hortalizas y Verduras': '🥔',
+    'Víveres Secos': '🍚', 'Salsas': '🥫', 'Bebidas': '🥤', 'Agua': '💧', 'Comida preparada': '🍲'
+  };
+
   return (
     <>
       <div className="page-head">
@@ -64,9 +71,105 @@ export default function Planner() {
           {role === 'admin' && (
             <button className="btn-ghost" onClick={togglePlannerLock}>{plannerLocked ? '🔓 Desbloquear menú' : '🔒 Aprobar y bloquear menú'}</button>
           )}
+          <button className="btn-primary" onClick={() => setShowSupply(!showSupply)}>
+            {showSupply ? '✕ Cerrar cálculo' : '📊 Calcular Días de Abastecimiento'}
+          </button>
           <button className="btn-primary" onClick={runVerify}>🔎 Verificar Abastecimiento Semanal</button>
         </div>
       </div>
+
+      {/* ===== CALCULADORA DE DURACIÓN DE ABASTECIMIENTO ===== */}
+      {showSupply && sd && (
+        <div className="panel" style={{ borderLeft: `4px solid ${sd.overallDays <= 3 ? 'var(--critical)' : sd.overallDays <= 7 ? '#f59e0b' : 'var(--ok)'}` }}>
+          <h3 className="panel-title">📊 Duración Estimada del Abastecimiento — {sd.people} personas × {sd.mealsPerDay} comidas/día</h3>
+
+          {/* Hero card */}
+          <div style={{
+            display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 16, marginBottom: 20, marginTop: 12
+          }}>
+            <div style={{
+              background: sd.overallDays <= 3 ? 'rgba(239,68,68,0.15)' : sd.overallDays <= 7 ? 'rgba(245,158,11,0.15)' : 'rgba(34,197,94,0.15)',
+              borderRadius: 12, padding: '20px 24px', textAlign: 'center'
+            }}>
+              <div style={{ fontSize: '2.4rem', fontWeight: 800, color: sd.overallDays <= 3 ? 'var(--critical)' : sd.overallDays <= 7 ? '#f59e0b' : 'var(--ok)' }}>
+                {sd.overallDays} días
+              </div>
+              <div style={{ fontSize: '0.82rem', color: 'var(--text-2)', marginTop: 4 }}>
+                Duración mínima global
+              </div>
+              {sd.bottleneck && (
+                <div style={{ fontSize: '0.76rem', color: 'var(--text-3)', marginTop: 6 }}>
+                  ⚠ Cuello de botella: <b>{sd.bottleneck.name}</b> ({sd.bottleneck.stock} {sd.bottleneck.unit})
+                </div>
+              )}
+            </div>
+
+            {sd.categoryDays.slice(0, 3).map(cat => (
+              <div key={cat.category} style={{
+                background: cat.minDays <= 3 ? 'rgba(239,68,68,0.1)' : cat.minDays <= 7 ? 'rgba(245,158,11,0.1)' : 'rgba(34,197,94,0.08)',
+                borderRadius: 12, padding: '16px 20px', textAlign: 'center'
+              }}>
+                <div style={{ fontSize: '1.6rem', fontWeight: 700, color: cat.minDays <= 3 ? 'var(--critical)' : cat.minDays <= 7 ? '#f59e0b' : 'var(--ok)' }}>
+                  {catIcons[cat.category] || '📦'} {cat.minDays} días
+                </div>
+                <div style={{ fontSize: '0.8rem', color: 'var(--text-2)', marginTop: 4 }}>{cat.category}</div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', marginTop: 2 }}>
+                  {cat.items.length} ítems · mín: {cat.items[0]?.name.split(' ')[0]}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Tabla detallada por categoría */}
+          {sd.categoryDays.map(cat => (
+            <details key={cat.category} style={{ marginBottom: 8 }} open={cat.minDays <= 7}>
+              <summary style={{
+                cursor: 'pointer', fontWeight: 600, fontSize: '0.88rem', padding: '8px 12px', borderRadius: 8,
+                background: cat.minDays <= 3 ? 'rgba(239,68,68,0.08)' : cat.minDays <= 7 ? 'rgba(245,158,11,0.08)' : 'rgba(34,197,94,0.05)',
+                color: cat.minDays <= 3 ? 'var(--critical)' : cat.minDays <= 7 ? '#f59e0b' : 'var(--ok)'
+              }}>
+                {catIcons[cat.category] || '📦'} {cat.category} — mínimo {cat.minDays} día(s)
+              </summary>
+              <div className="table-wrap" style={{ marginTop: 8 }}>
+                <table className="data" style={{ fontSize: '0.82rem' }}>
+                  <thead>
+                    <tr>
+                      <th>Insumo</th>
+                      <th>Stock</th>
+                      <th>Total (kg)</th>
+                      <th>Consumo/día (kg)</th>
+                      <th>Días</th>
+                      <th>Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {cat.items.map(item => (
+                      <tr key={item.name} style={{ background: item.critical ? 'rgba(239,68,68,0.06)' : item.warning ? 'rgba(245,158,11,0.06)' : 'transparent' }}>
+                        <td style={{ fontWeight: 600 }}>{item.name}</td>
+                        <td>{item.stock} {item.unit}</td>
+                        <td>{(item.totalGrams / 1000).toFixed(1)}</td>
+                        <td>{(item.dailyConsumptionGrams / 1000).toFixed(1)}</td>
+                        <td style={{ fontWeight: 700, color: item.critical ? 'var(--critical)' : item.warning ? '#f59e0b' : 'var(--ok)' }}>
+                          {item.days}
+                        </td>
+                        <td>
+                          {item.critical && <span className="badge critico">🚨 CRÍTICO</span>}
+                          {item.warning && <span className="badge pendiente">⚠ BAJO</span>}
+                          {!item.critical && !item.warning && <span className="badge adquirido">✅ OK</span>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          ))}
+
+          <p style={{ fontSize: '0.74rem', color: 'var(--text-3)', marginTop: 14, fontStyle: 'italic' }}>
+            * Cálculos basados en consumo promedio por persona derivado de las recetas cargadas, ajustado por frecuencia de uso diario. Solo incluye ítems con peso por unidad (gpu) configurado.
+          </p>
+        </div>
+      )}
 
       {report && (
         <div className="panel verify-result">

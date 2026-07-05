@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
-import { SEXES, CONDITIONS, PRESENCE, SCHOOLING } from '../data/mockData';
+import { SEXES, CONDITIONS, PRESENCE, SCHOOLING, EMPLOYMENT, SKILL_CLUSTERS } from '../data/mockData';
 import VenezuelaSelectors from '../components/VenezuelaSelectors';
 import { exportToCSV, exportToExcel } from '../utils/csv';
 
@@ -36,7 +36,7 @@ const compressImage = (file, maxWidth, maxHeight, quality = 0.75) => {
   });
 };
 
-const EMPTY = { name: '', age: '', ci: '', email: '', sex: SEXES[0], condition: 'Ninguna', medication: 'Ninguna', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', presence: 'Presente', schooling: 'No aplica', photo: '', ci_photo: '' };
+const EMPTY = { name: '', age: '', ci: '', rif: '', email: '', phone: '', sex: SEXES[0], marital_status: 'Soltero/a', last_company_worked: '', condition: 'Ninguna', medication: 'Ninguna', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', presence: 'Presente', schooling: 'No aplica', employment: 'No aplica', skills: 'Sin experiencia técnica', photo: '', ci_photo: '' };
 
 export default function Census() {
   const {
@@ -111,7 +111,12 @@ export default function Census() {
           name: d.nombre, 
           ci: d.cedula,
           sex: d.sexo || f.sex,
-          age: d.edad !== undefined && d.edad !== null ? String(d.edad) : f.age
+          age: d.edad !== undefined && d.edad !== null ? String(d.edad) : f.age,
+          rif: d.rif || f.rif,
+          last_company_worked: d.last_company_worked || f.last_company_worked,
+          marital_status: d.marital_status || f.marital_status || 'Soltero/a',
+          phone: d.phone || f.phone,
+          email: d.email || f.email,
         }));
         setCedulaLookup((s) => ({ ...s, loading: false, ok: true, msg: `✓ ${d.nombre}${d.estado ? ` · ${d.estado}` : ''}` }));
         
@@ -159,8 +164,12 @@ export default function Census() {
       name: p.name,
       age: p.age,
       ci: p.ci,
+      rif: p.rif || '',
       email: p.email || '',
+      phone: p.phone || '',
       sex: p.sex,
+      marital_status: p.marital_status || 'Soltero/a',
+      last_company_worked: p.last_company_worked || '',
       condition: p.condition,
       medication: p.medication,
       state: p.state || 'Miranda',
@@ -168,6 +177,8 @@ export default function Census() {
       parish: p.parish || 'Petare',
       presence: p.presence || 'Presente',
       schooling: p.schooling || 'No aplica',
+      employment: p.employment || 'No aplica',
+      skills: p.skills || 'Sin experiencia técnica',
       photo: p.photo || '',
       ci_photo: p.ci_photo || '',
     });
@@ -179,7 +190,9 @@ export default function Census() {
 
   const exportCensus = () => exportToCSV(people, [
     { key: 'name', label: 'Nombre Completo' }, { key: 'age', label: 'Edad' },
-    { key: 'ci', label: 'Cédula (C.I.)' }, { key: 'sex', label: 'Sexo' },
+    { key: 'ci', label: 'Cédula (C.I.)' }, { key: 'rif', label: 'RIF' }, { key: 'sex', label: 'Sexo' },
+    { key: 'marital_status', label: 'Estado Civil' }, { key: 'phone', label: 'Teléfono' }, { key: 'email', label: 'Correo' },
+    { key: 'last_company_worked', label: 'Último Empleo / Empresa' },
     { key: 'condition', label: 'Afectación Médica' }, { key: 'medication', label: 'Medicación' },
     { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' }, { key: 'presence', label: 'Presencia' },
     { key: 'schooling', label: 'Escolaridad' },
@@ -187,7 +200,9 @@ export default function Census() {
 
   const exportCensusExcel = () => exportToExcel(people, [
     { key: 'name', label: 'Nombre Completo' }, { key: 'age', label: 'Edad' },
-    { key: 'ci', label: 'Cédula (C.I.)' }, { key: 'sex', label: 'Sexo' },
+    { key: 'ci', label: 'Cédula (C.I.)' }, { key: 'rif', label: 'RIF' }, { key: 'sex', label: 'Sexo' },
+    { key: 'marital_status', label: 'Estado Civil' }, { key: 'phone', label: 'Teléfono' }, { key: 'email', label: 'Correo' },
+    { key: 'last_company_worked', label: 'Último Empleo / Empresa' },
     { key: 'condition', label: 'Afectación Médica' }, { key: 'medication', label: 'Medicación' },
     { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' }, { key: 'presence', label: 'Presencia' },
     { key: 'schooling', label: 'Escolaridad' },
@@ -277,6 +292,10 @@ export default function Census() {
               <div className="field"><label>Sexo</label><select value={form.sex} onChange={(e) => setForm({ ...form, sex: e.target.value })}>{SEXES.map((s) => <option key={s}>{s}</option>)}</select></div>
               <div className="field"><label>Afectación</label><select value={form.condition} onChange={(e) => setForm({ ...form, condition: e.target.value })}>{CONDITIONS.map((c) => <option key={c}>{c}</option>)}</select></div>
               <div className="field" style={{ gridColumn: 'span 2' }}><label>Correo electrónico (para notificaciones)</label><input type="email" inputMode="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="correo@ejemplo.com (opcional)" /></div>
+              <div className="field"><label>RIF</label><input value={form.rif} onChange={(e) => setForm({ ...form, rif: e.target.value.toUpperCase() })} placeholder="Ej: V308211645" /></div>
+              <div className="field"><label>Teléfono de contacto</label><input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="Ej: 04121234567" /></div>
+              <div className="field"><label>Estado Civil</label><select value={form.marital_status} onChange={(e) => setForm({ ...form, marital_status: e.target.value })}><option>Soltero/a</option><option>Casado/a</option><option>Divorciado/a</option><option>Viudo/a</option><option>Unión Libre</option><option>No aplica/Menor</option></select></div>
+              <div className="field" style={{ gridColumn: 'span 2' }}><label>Último Empleo / Empresa</label><input value={form.last_company_worked} onChange={(e) => setForm({ ...form, last_company_worked: e.target.value.toUpperCase() })} placeholder="Ej: Ubii Pagos, C.A." /></div>
               <div className="field" style={{ gridColumn: 'span 2' }}><label>Medicación específica</label><input value={form.medication} onChange={(e) => setForm({ ...form, medication: e.target.value })} placeholder='Ej: Losartán 50mg, o "Ninguna"' /></div>
               <VenezuelaSelectors
                 stateValue={form.state}
@@ -286,6 +305,8 @@ export default function Census() {
               />
               <div className="field"><label>Presencia</label><select value={form.presence} onChange={(e) => setForm({ ...form, presence: e.target.value })}>{PRESENCE.map((p) => <option key={p}>{p}</option>)}</select></div>
               <div className="field"><label>Escolaridad (menores)</label><select value={form.schooling} onChange={(e) => setForm({ ...form, schooling: e.target.value })}>{SCHOOLING.map((s) => <option key={s}>{s}</option>)}</select></div>
+              <div className="field"><label>Situación de empleo</label><select value={form.employment} onChange={(e) => setForm({ ...form, employment: e.target.value })}>{EMPLOYMENT.map((s) => <option key={s}>{s}</option>)}</select></div>
+              <div className="field"><label>Habilidad / oficio (brigadas)</label><select value={form.skills} onChange={(e) => setForm({ ...form, skills: e.target.value })}>{SKILL_CLUSTERS.map((s) => <option key={s}>{s}</option>)}</select></div>
               <div className="field">
                 <label>Foto de Perfil 👤</label>
                 <input type="file" accept="image/*" capture="user" onChange={(e) => handlePhotoChange(e, 'photo')} />
@@ -426,26 +447,47 @@ export default function Census() {
         <input className="search-input" placeholder="Buscar por nombre, C.I., condición..." value={query} onChange={(e) => setQuery(e.target.value)} />
         <div className="table-wrap">
           <table className="data">
-            <thead><tr><th>Nombre</th><th>Edad</th><th>C.I.</th><th>Presencia</th><th>Escolaridad</th><th>Afectación</th><th /></tr></thead>
+            <thead>
+              <tr>
+                <th>Nombre / Información de Contacto</th>
+                <th>Edad / Est. Civil</th>
+                <th>Documentos</th>
+                <th>Última Ocupación</th>
+                <th>Presencia</th>
+                <th>Afectación / Escuela</th>
+                <th />
+              </tr>
+            </thead>
             <tbody>
               {filtered.map((p) => (
                 <tr key={p.id} style={p.presence === 'Egresado' ? { opacity: 0.45 } : {}}>
                   <td style={{ fontWeight: 600 }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      <span style={{ width: 32, height: 32, borderRadius: '50%', background: 'var(--border-strong)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0, fontSize: '0.8rem' }}>
+                      <span style={{ width: 36, height: 36, borderRadius: '50%', background: 'var(--border-strong)', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden', flexShrink: 0, fontSize: '0.8rem' }}>
                         {p.photo ? <img src={p.photo} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '👤'}
                       </span>
                       <div>
-                        <div>{p.name}</div>
+                        <div style={{ fontSize: '0.9rem' }}>{p.name}</div>
                         <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', fontWeight: 'normal' }}>
                           📍 {p.parish || 'Petare'} ({p.state || 'Miranda'})
                         </div>
-                        {p.ci_photo && <a href={p.ci_photo} target="_blank" rel="noreferrer" style={{ fontSize: '0.7rem', color: 'var(--accent)', textDecoration: 'underline', fontWeight: 'normal' }}>Ver C.I. 📇</a>}
+                        {p.phone && <div style={{ fontSize: '0.72rem', color: 'var(--text-2)', fontWeight: 'normal' }}>📞 {p.phone}</div>}
+                        {p.email && <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', fontWeight: 'normal', fontStyle: 'italic' }}>✉️ {p.email}</div>}
                       </div>
                     </div>
                   </td>
-                  <td>{p.age}</td>
-                  <td>{p.ci}</td>
+                  <td>
+                    <div>{p.age} años</div>
+                    <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', fontWeight: 'normal' }}>{p.marital_status || 'Soltero/a'}</div>
+                  </td>
+                  <td>
+                    <div><b>C.I.:</b> {p.ci}</div>
+                    {p.rif && <div style={{ fontSize: '0.72rem', color: 'var(--text-2)', fontWeight: 'normal' }}><b>RIF:</b> {p.rif}</div>}
+                    {p.ci_photo && <a href={p.ci_photo} target="_blank" rel="noreferrer" style={{ fontSize: '0.7rem', color: 'var(--accent)', textDecoration: 'underline', fontWeight: 'normal' }}>Ver C.I. 📇</a>}
+                  </td>
+                  <td style={{ fontSize: '0.8rem', color: p.last_company_worked ? 'var(--text-1)' : 'var(--text-3)' }}>
+                    {p.last_company_worked || '—'}
+                  </td>
                   <td>
                     {can('census.presence') ? (
                       <select className="select" value={p.presence || 'Presente'} onChange={(e) => updatePerson(p.id, { presence: e.target.value })}>
@@ -453,8 +495,10 @@ export default function Census() {
                       </select>
                     ) : (p.presence || 'Presente')}
                   </td>
-                  <td style={{ fontSize: '0.8rem' }}>{p.age < 18 ? (p.schooling || '—') : '—'}</td>
-                  <td>{p.condition === 'Ninguna' ? <span style={{ color: 'var(--text-3)' }}>—</span> : <span className="badge critico" style={{ textTransform: 'none' }}>{p.condition}</span>}</td>
+                  <td>
+                    <div>{p.condition === 'Ninguna' ? <span style={{ color: 'var(--text-3)' }}>—</span> : <span className="badge critico" style={{ textTransform: 'none' }}>{p.condition}</span>}</div>
+                    {p.age < 18 && p.schooling && <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', marginTop: 2 }}>🎒 {p.schooling}</div>}
+                  </td>
                   <td style={{ whiteSpace: 'nowrap' }}>
                     {can('census.edit') && <button className="btn-sm btn-edit" onClick={() => startEdit(p)}>✏️</button>}{' '}
                     {can('census.edit') && (kitForm?.personId === p.id ? null : <button className="btn-sm btn-edit" title="Registrar entrega de kit" onClick={() => setKitForm({ personId: p.id })}>🎁</button>)}{' '}

@@ -10,7 +10,7 @@ import { pbAuth, loadDataset, saveDataset, checkApiKey, cors, norm, nextBarcode 
  */
 const PB_URL = process.env.AROCHA_PB_URL || 'https://pb.157.173.104.214.nip.io';
 const MODEL = process.env.OPENROUTER_VISION_MODEL || 'google/gemini-3.1-flash-lite';
-const CATS = ['Alimentos', 'Bebidas', 'Agua', 'Comida preparada', 'Medicinas', 'Insumos médicos', 'Higiene', 'Limpieza', 'Lencería', 'Ropa', 'Colchonetas', 'Electrodomésticos', 'Mobiliario', 'Oficina', 'Iluminación', 'Bebés', 'Energía/Gas', 'Juguetes'];
+const CATS = ['Alimentos', 'Proteínas y Lácteos', 'Hortalizas y Verduras', 'Víveres Secos', 'Salsas', 'Bebidas', 'Agua', 'Comida preparada', 'Medicinas', 'Insumos médicos', 'Higiene', 'Limpieza', 'Químicos y Detergentes', 'Contenedores y Desechos', 'Lencería', 'Ropa', 'Colchonetas', 'Electrodomésticos', 'Mobiliario', 'Oficina', 'Iluminación', 'Bebés', 'Energía/Gas', 'Juguetes'];
 
 async function verifyPbToken(authToken) {
   try {
@@ -57,21 +57,33 @@ export default async function handler(req, res) {
   const imageUrl = body.image ? toDataUrl(body.image) : null;
   const audioB64 = body.audio || null; // base64 puro
   const audioFmt = body.audioFormat || 'ogg';
-  if (!imageUrl && !audioB64) return res.status(400).json({ ok: false, error: 'Envía { image } o { audio }.' });
+  const textInput = body.text || null;
 
-  const prompt = `Eres el asistente de inventario de un refugio de damnificados en Venezuela. Analiza esta ${audioB64 ? 'NOTA DE VOZ (transcríbela) donde dictan' : 'FACTURA o NOTA DE ENTREGA con'} los bienes/insumos recibidos y extrae los renglones.
+  if (!imageUrl && !audioB64 && !textInput) {
+    return res.status(400).json({ ok: false, error: 'Envía { image }, { audio } o { text }.' });
+  }
+
+  const CHAT_MODEL = process.env.OPENROUTER_CHAT_MODEL || 'deepseek/deepseek-chat';
+  const modelToUse = (textInput && !imageUrl && !audioB64) ? CHAT_MODEL : MODEL;
+
+  const prompt = `Eres el asistente de inventario de un refugio de damnificados en Venezuela. Analiza ${textInput ? 'este TEXTO descriptivo' : (audioB64 ? 'esta NOTA DE VOZ (transcríbela) donde dictan' : 'esta FACTURA o NOTA DE ENTREGA con')} los bienes/insumos recibidos y extrae los renglones.
 Devuelve SOLO un JSON válido con esta forma exacta:
 {"items":[{"name":"...","qty":0,"unit":"unidades","category":"..."}],"ente":"...","nota":"..."}
 Reglas: name = nombre corto en español (sin códigos). qty = cantidad numérica (si no hay, 1). unit = unidades/kg/litros/paquetes/cajas/bultos/rollos según aplique. category debe ser una de: ${CATS.join(', ')}. "ente" = quién entrega (si aparece). "nota" = número de nota de entrega si aparece. No inventes renglones.`;
 
-  const content = [{ type: 'text', text: prompt }];
-  if (imageUrl) content.push({ type: 'image_url', image_url: { url: imageUrl } });
-  if (audioB64) content.push({ type: 'input_audio', input_audio: { data: audioB64, format: audioFmt } });
+  let content;
+  if (textInput && !imageUrl && !audioB64) {
+    content = `${prompt}\n\nTexto a analizar:\n${textInput}`;
+  } else {
+    content = [{ type: 'text', text: prompt }];
+    if (imageUrl) content.push({ type: 'image_url', image_url: { url: imageUrl } });
+    if (audioB64) content.push({ type: 'input_audio', input_audio: { data: audioB64, format: audioFmt } });
+  }
 
   let aiText;
   try {
     const r = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
-      model: MODEL,
+      model: modelToUse,
       messages: [{ role: 'user', content }],
       temperature: 0,
       max_tokens: 1500,

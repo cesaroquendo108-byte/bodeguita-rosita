@@ -5,7 +5,7 @@ import VenezuelaSelectors from '../components/VenezuelaSelectors';
 import { exportToCSV, exportToExcel } from '../utils/csv';
 import pb from '../pocketbase';
 
-const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, ente: 'Otro', isStateAsset: false, notaEntrega: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', expiryDate: '' };
+const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, ente: 'Otro', isStateAsset: false, notaEntrega: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', expiryDate: '', serialNumber: '' };
 
 export default function Inventory() {
   const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete, canEditInventory, canMoveInventory, applyMovement, movements, hygieneDemand, addHygieneDeficitToRequirements, demographics, assets, loanAsset, returnAsset, people } = useArocha();
@@ -65,7 +65,7 @@ export default function Inventory() {
 
   const startEdit = (i) => {
     setEditing(i.id);
-    setForm({ name: i.name, category: i.category, unit: i.unit, stock: i.stock, goal: i.goal, unitCost: i.unitCost || 0, gramsPerUnit: i.gramsPerUnit || 0, ente: i.ente || 'Otro', isStateAsset: !!i.isStateAsset, notaEntrega: i.notaEntrega || '', state: i.state || 'Miranda', municipality: i.municipality || 'Sucre', parish: i.parish || 'Petare', expiryDate: i.expiryDate || '' });
+    setForm({ name: i.name, category: i.category, unit: i.unit, stock: i.stock, goal: i.goal, unitCost: i.unitCost || 0, gramsPerUnit: i.gramsPerUnit || 0, ente: i.ente || 'Otro', isStateAsset: !!i.isStateAsset, notaEntrega: i.notaEntrega || '', state: i.state || 'Miranda', municipality: i.municipality || 'Sucre', parish: i.parish || 'Petare', expiryDate: i.expiryDate || '', serialNumber: i.serialNumber || '' });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -79,23 +79,37 @@ export default function Inventory() {
   };
   const fmt = (n) => Number(n).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+  const exportInventory = (format) => {
+    const sorted = [...inventory]
+      .map((i) => ({ ...i, total: (Number(i.stock) * Number(i.unitCost || 0)).toFixed(2) }))
+      .sort((a, b) => {
+        const catA = String(a.category || '').toLowerCase();
+        const catB = String(b.category || '').toLowerCase();
+        if (catA !== catB) return catA.localeCompare(catB);
+        return String(a.name || '').toLowerCase().localeCompare(String(b.name || '').toLowerCase());
+      });
+
+    const headers = [
+      { key: 'name', label: 'Insumo' }, { key: 'category', label: 'Categoría' },
+      { key: 'stock', label: 'Stock Actual' }, { key: 'goal', label: 'Meta' },
+      { key: 'unit', label: 'Unidad' }, { key: 'unitCost', label: 'Costo Unitario USD' },
+      { key: 'total', label: 'Valor Total USD' }, { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' },
+    ];
+
+    if (format === 'csv') {
+      exportToCSV(sorted, headers, 'inventario-almacen');
+    } else {
+      exportToExcel(sorted, headers, 'inventario-almacen');
+    }
+  };
+
   return (
     <>
       <div className="page-head">
         <div>
           <h1 className="page-title">📦 Inventario de Stock Físico
-            <button className="btn-ghost btn-sm" style={{ marginLeft: 10 }} onClick={() => exportToCSV(inventory.map((i) => ({ ...i, total: (Number(i.stock) * Number(i.unitCost || 0)).toFixed(2) })), [
-              { key: 'name', label: 'Insumo' }, { key: 'category', label: 'Categoría' },
-              { key: 'stock', label: 'Stock Actual' }, { key: 'goal', label: 'Meta' },
-              { key: 'unit', label: 'Unidad' }, { key: 'unitCost', label: 'Costo Unitario USD' },
-              { key: 'total', label: 'Valor Total USD' }, { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' },
-            ], 'inventario-almacen')}>📥 CSV</button>
-            <button className="btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => exportToExcel(inventory.map((i) => ({ ...i, total: (Number(i.stock) * Number(i.unitCost || 0)).toFixed(2) })), [
-              { key: 'name', label: 'Insumo' }, { key: 'category', label: 'Categoría' },
-              { key: 'stock', label: 'Stock Actual' }, { key: 'goal', label: 'Meta' },
-              { key: 'unit', label: 'Unidad' }, { key: 'unitCost', label: 'Costo Unitario USD' },
-              { key: 'total', label: 'Valor Total USD' }, { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' },
-            ], 'inventario-almacen')}>📥 Excel</button>
+            <button className="btn-ghost btn-sm" style={{ marginLeft: 10 }} onClick={() => exportInventory('csv')}>📥 CSV</button>
+            <button className="btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => exportInventory('excel')}>📥 Excel</button>
           </h1>
           <p className="page-sub">
             Valor actual del almacén: <b style={{ color: 'var(--info)' }}>${fmt(treasury.inventoryValue)}</b> ·
@@ -196,11 +210,17 @@ export default function Inventory() {
                 <label>Fecha de vencimiento (opcional)</label>
                 <input type="date" value={form.expiryDate} onChange={(e) => setForm({ ...form, expiryDate: e.target.value })} />
               </div>
-              <div className="field" style={{ gridColumn: 'span 2', display: 'flex', alignItems: 'center' }}>
+              <div className="field" style={{ gridColumn: 'span 2', display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginBottom: 0 }}>
                   <input type="checkbox" checked={form.isStateAsset} onChange={(e) => setForm({ ...form, isStateAsset: e.target.checked })} style={{ width: 'auto' }} />
                   🏛️ Bien del Estado (activar fiscalización con código de barras)
                 </label>
+                {form.isStateAsset && (
+                  <div style={{ marginTop: 6 }}>
+                    <label style={{ fontSize: '0.8rem', color: 'var(--text-2)', display: 'block', marginBottom: 4 }}>Número de Serie Real/Original</label>
+                    <input value={form.serialNumber} onChange={(e) => setForm({ ...form, serialNumber: e.target.value })} placeholder="Ej: SN-4920492-CORPOELEC" />
+                  </div>
+                )}
               </div>
             </div>
             <button type="submit" className="btn-primary">{editing ? 'Guardar cambios' : 'Agregar al inventario'}</button>

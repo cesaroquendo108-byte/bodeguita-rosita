@@ -30,6 +30,232 @@ const norm = (s) => String(s || '').toLowerCase()
   .replace(/[áàâä]/g, 'a').replace(/[éèêë]/g, 'e').replace(/[íìîï]/g, 'i')
   .replace(/[óòôö]/g, 'o').replace(/[úùûü]/g, 'u').replace(/ñ/g, 'n').trim();
 
+// Migra el inventario del servidor o local cargado para asegurar que contenga los nuevos datos reales
+function migrateInventoryToRealData(loadedInventory) {
+  if (!Array.isArray(loadedInventory)) return { changed: false, inventory: loadedInventory };
+
+  let changed = false;
+
+  // 1. Revertir el ente donante de los primeros ítems a "Donación China" si se migraron por error
+  const chinaMap = {
+    'papel higienico (rollos)': 'Donación China',
+    'refresco 2l': 'Donación China',
+    'arroz (paquete 1kg)': 'Donación China',
+    'harina juana (paquete 1kg)': 'Donación China',
+    'agua mineral': 'Donación China'
+  };
+
+  let updated = loadedInventory.map(item => {
+    const n = norm(item.name);
+    if (chinaMap[n] && item.ente !== 'Donación China') {
+      changed = true;
+      return { ...item, ente: 'Donación China' };
+    }
+    return item;
+  });
+
+  // 2. Eliminar Agua mineral (1.5L) si se agregó por error
+  const initialLen = updated.length;
+  updated = updated.filter(item => norm(item.name) !== 'agua mineral (1.5l)');
+  if (updated.length !== initialLen) {
+    changed = true;
+  }
+
+  // 3. Verificar si existen los ítems de FASMEE - MPPEE
+  const hasMedical = updated.some(item => item.ente === 'FASMEE - MPPEE');
+  if (!hasMedical) {
+    changed = true;
+    const medicalItems = mockInventory.filter(item => item.ente === 'FASMEE - MPPEE');
+    updated.push(...medicalItems);
+  }
+
+  // 4. Verificar si existen los ítems de FUNSASEN
+  const hasFunsasen = updated.some(item => item.ente === 'FUNSASEN');
+  if (!hasFunsasen) {
+    changed = true;
+    const funsasenItems = mockInventory.filter(item => item.ente === 'FUNSASEN');
+    updated.push(...funsasenItems);
+  }
+
+  // 5. Verificar si existen los ítems de Viejo Almacén
+  const hasViejoAlmacen = updated.some(item => item.ente === 'Viejo Almacén');
+  if (!hasViejoAlmacen) {
+    changed = true;
+    const viejoAlmacenItems = mockInventory.filter(item => item.ente === 'Viejo Almacén');
+    updated.push(...viejoAlmacenItems);
+  }
+
+  // 6. Alinear categorías y gramos por unidad (gpu) de los ítems ya guardados
+  const catFixMap = {
+    'refresco 2l': 'Alimentos',
+    'bebida konga (caja)': 'Alimentos',
+    'agua mineral': 'Alimentos',
+    'pollo picado (bolsa)': 'Alimentos',
+    'mortadela (pieza)': 'Alimentos',
+    'jamon (pieza)': 'Alimentos',
+    'queso duro (caja)': 'Alimentos',
+    'queso amarillo (pieza)': 'Alimentos',
+    'queso mozzarella (panela)': 'Alimentos',
+    'yuca (kg)': 'Hortalizas y Verduras',
+    'name (kg)': 'Hortalizas y Verduras',
+    'ocumo (kg)': 'Hortalizas y Verduras',
+    'calabacin (cesta)': 'Hortalizas y Verduras',
+    'pimenton (cesta)': 'Hortalizas y Verduras',
+    'platano (cesta)': 'Hortalizas y Verduras',
+    'papa (cesta)': 'Hortalizas y Verduras',
+    'zanahoria (cesta)': 'Hortalizas y Verduras',
+    'cebolla (cesta)': 'Hortalizas y Verduras',
+    'cebollin (cesta)': 'Hortalizas y Verduras',
+    'cilantro (kg)': 'Hortalizas y Verduras',
+    'pulpa de fruta (kg)': 'Hortalizas y Verduras',
+    'lentejas (kg)': 'Alimentos',
+    'arroz (bulto)': 'Alimentos',
+    'pasta corta (bulto)': 'Alimentos',
+    'harina de maiz (bulto)': 'Alimentos',
+    'leche en polvo (bulto)': 'Alimentos',
+    'mantequilla (caja)': 'Alimentos',
+    'azucar (bulto)': 'Alimentos',
+    'papelon (bulto)': 'Alimentos',
+    'cafe (kg)': 'Alimentos',
+    'aceite comestible (caja)': 'Alimentos',
+    'sal (bulto)': 'Alimentos',
+    'cubito de caldo (kg)': 'Alimentos',
+    'carmencita (kg)': 'Alimentos',
+    'color de cocina (kg)': 'Alimentos',
+    'pasta de tomate': 'Alimentos',
+    'salsa de tomate (galon)': 'Alimentos',
+    'salsa de ajo (galon)': 'Alimentos',
+    'salsa de soya (galon)': 'Alimentos',
+    'vinagre (galon)': 'Alimentos',
+    'cloro (cunete 20l)': 'Químicos y Detergentes',
+    'lavaplatos (cunete 20l)': 'Químicos y Detergentes',
+    'desengrasante (cunete 20l)': 'Químicos y Detergentes',
+    'aromatizante (cunete 20l)': 'Químicos y Detergentes',
+    'detergente titan en polvo (20kg)': 'Químicos y Detergentes',
+    'ambientador glade aerosol': 'Químicos y Detergentes',
+    'contenedor para agua (150l)': 'Contenedores y Desechos',
+    'pipote con tapa (50l)': 'Contenedores y Desechos',
+    'papelera (23.5l)': 'Contenedores y Desechos'
+  };
+
+  const gpuFixMap = {
+    'pollo picado (bolsa)': 3000,
+    'mortadela (pieza)': 2000,
+    'jamon (pieza)': 5000,
+    'queso duro (caja)': 2500,
+    'queso amarillo (pieza)': 2500,
+    'queso mozzarella (panela)': 2500,
+    'calabacin (cesta)': 15000,
+    'pimenton (cesta)': 15000,
+    'platano (cesta)': 15000,
+    'papa (cesta)': 15000,
+    'zanahoria (cesta)': 15000,
+    'cebolla (cesta)': 15000,
+    'cebollin (cesta)': 15000
+  };
+
+  const durableStateAssets = [
+    'lavadora/secadora daewoo 9kg',
+    'nevera daewoo',
+    'cafetera sankey',
+    'microondas sansy',
+    'filtro de agua hyundai',
+    'televisor 32"',
+    'sillas plasticas',
+    'literas',
+    'colchones',
+    'aire acondicionado 14.500 btu',
+    'sillas de colores',
+    'mesas de comedor',
+    'bancos de comedor',
+    'ventiladores de pared',
+    'televisor (comedor)',
+    'filtro de agua (comedor)',
+    'carrito de transporte de bandejas (acero, 15 bandejas)',
+    'reloj de pared',
+    'lamparas de iluminacion',
+    'camilla clinica',
+    'silla de ruedas (adulto/pediatrica)',
+    'paraban medico',
+    'tensiometro',
+    'nebulizador',
+    'contenedor para agua (150l)',
+    'pipote con tapa (50l)',
+    'papelera (23.5l)'
+  ];
+
+  // 6. Asegurar re-incorporación de sábanas y toallas bajo la categoría 'Artículos Personales'
+  const hasSabanas = updated.some(item => norm(item.name) === 'juegos de sabanas individuales');
+  if (!hasSabanas) {
+    changed = true;
+    const sabanasItems = mockInventory.filter(item => norm(item.name) === 'juegos de sabanas individuales' || norm(item.name) === 'toallas de bano');
+    updated.push(...sabanasItems);
+  }
+
+  updated = updated.map(item => {
+    const n = norm(item.name);
+    let itemChanged = false;
+    let newCategory = item.category;
+    let newGpu = item.gramsPerUnit;
+    let newStateAsset = item.isStateAsset;
+    let newState = item.state;
+    let newMunicipality = item.municipality;
+
+    // Alinear Estado y Municipio
+    if (item.state !== 'Miranda' || item.municipality !== 'Sucre') {
+      newState = 'Miranda';
+      newMunicipality = 'Sucre';
+      itemChanged = true;
+    }
+
+    // Alinear categorías
+    const oldFoodCategories = ['Agua', 'Bebidas', 'Salsas', 'Víveres Secos', 'Proteínas y Lácteos', 'Proteinas y Lacteos'];
+    if (oldFoodCategories.includes(item.category)) {
+      newCategory = 'Alimentos';
+      itemChanged = true;
+    } else if (item.category === 'Lencería') {
+      newCategory = 'Artículos Personales';
+      itemChanged = true;
+    } else if (catFixMap[n] && item.category !== catFixMap[n]) {
+      newCategory = catFixMap[n];
+      itemChanged = true;
+    }
+
+    // Alinear gpu
+    if (gpuFixMap[n] && item.gramsPerUnit !== gpuFixMap[n]) {
+      newGpu = gpuFixMap[n];
+      itemChanged = true;
+    } else if (catFixMap[n] && !item.gramsPerUnit) {
+      const mockVer = mockInventory.find(m => norm(m.name) === n);
+      if (mockVer) {
+        newGpu = mockVer.gramsPerUnit;
+        itemChanged = true;
+      }
+    }
+
+    // Alinear bienes de estado (remover de consumibles/perecederos)
+    if (item.isStateAsset && !durableStateAssets.includes(n)) {
+      newStateAsset = false;
+      itemChanged = true;
+    }
+
+    if (itemChanged) {
+      changed = true;
+      return {
+        ...item,
+        category: newCategory,
+        gramsPerUnit: newGpu,
+        isStateAsset: newStateAsset,
+        state: newState,
+        municipality: newMunicipality
+      };
+    }
+    return item;
+  });
+
+  return { changed, inventory: updated };
+}
+
 /**
  * Sincroniza un dataset local -> PocketBase con reintento y reporte de estado.
  * - Sin conexion: marca el dataset como pendiente (no pierde nada, queda en localStorage).
@@ -151,7 +377,7 @@ function useDatasetSync(connected, online, name, value, hydrated, lastRemote, ti
 export function ArochaProvider({ children }) {
   // ---- Datos (cache local SIEMPRE; PocketBase cuando hay sesion real) ----
   const [transactions, setTransactions] = useLocalStorage('arocha2_wallet', mockTransactions);
-  const [inventory, setInventory] = useLocalStorage('arocha2_inventory', mockInventory);
+  const [inventory, setInventory] = useLocalStorage('arocha4_inventory', mockInventory);
   const [movements, setMovements] = useLocalStorage('arocha2_movements', []);
   const [requirements, setRequirements] = useLocalStorage('arocha2_requirements', mockRequirements);
   const [planner, setPlanner] = useLocalStorage('arocha2_planner', mockPlanner);
@@ -168,6 +394,23 @@ export function ArochaProvider({ children }) {
   const [recipes, setRecipes] = useLocalStorage('arocha2_recipes', RECIPES);
   const [demoUser, setDemoUser] = useLocalStorage('arocha2_demo_user', null);
   const [manualRate, setManualRate] = useLocalStorage('arocha2_manual_rate', null);
+  const [psyRequests, setPsyRequests] = useLocalStorage('arocha2_psy_requests', []);
+
+  // Migrar recetas para asegurar que todas las por defecto estén disponibles
+  useEffect(() => {
+    if (Array.isArray(recipes)) {
+      const missingDefault = RECIPES.some(defaultRec => !recipes.some(r => r.name === defaultRec.name));
+      if (missingDefault) {
+        const updatedRecipes = [...recipes];
+        RECIPES.forEach(defaultRec => {
+          if (!updatedRecipes.some(r => r.name === defaultRec.name)) {
+            updatedRecipes.push(defaultRec);
+          }
+        });
+        setRecipes(updatedRecipes);
+      }
+    }
+  }, [recipes, setRecipes]);
 
   // ---- Auth (PocketBase con fallback demo) ----
   const [pbAuth, setPbAuth] = useState(() => pbUser());
@@ -363,6 +606,7 @@ export function ArochaProvider({ children }) {
     people: setPeople, medsLog: setMedsLog, activities: setActivities,
     habitability: setHabitability, logbook: setLogbook, shifts: setShifts,
     assets: setAssets, exitPasses: setExitPasses, kits: setKits, recipes: setRecipes,
+    psyRequests: setPsyRequests,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), []);
 
@@ -377,15 +621,28 @@ export function ArochaProvider({ children }) {
       const current = {
         wallet: transactions, inventory, movements, requirements, planner, plannerLocked,
         people, medsLog, activities, habitability, logbook, shifts, assets, exitPasses, kits,
-        recipes,
+        recipes, psyRequests,
       };
       for (const name of Object.keys(setterMap)) {
         try {
-          const data = await loadDataset(ORG.id, name);
+          let data = await loadDataset(ORG.id, name);
           if (data !== undefined && data !== null) {
+            if (name === 'inventory') {
+              const migration = migrateInventoryToRealData(data);
+              if (migration.changed) {
+                data = migration.inventory;
+                await saveDataset(ORG.id, name, data);
+              }
+            }
             lastRemote.current[name] = JSON.stringify(data);
             setterMap[name](data);
           } else {
+            if (name === 'inventory') {
+              const migration = migrateInventoryToRealData(current[name]);
+              if (migration.changed) {
+                current[name] = migration.inventory;
+              }
+            }
             lastRemote.current[name] = JSON.stringify(current[name]);
             await saveDataset(ORG.id, name, current[name]);
           }
@@ -424,6 +681,7 @@ export function ArochaProvider({ children }) {
   useDatasetSync(connected, online, 'exitPasses', exitPasses, hydrated, lastRemote, timers, reportSync, setExitPasses);
   useDatasetSync(connected, online, 'kits', kits, hydrated, lastRemote, timers, reportSync, setKits);
   useDatasetSync(connected, online, 'recipes', recipes, hydrated, lastRemote, timers, reportSync, setRecipes);
+  useDatasetSync(connected, online, 'psyRequests', psyRequests, hydrated, lastRemote, timers, reportSync, setPsyRequests);
 
   // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
@@ -462,7 +720,7 @@ export function ArochaProvider({ children }) {
 
   // ---- Censo ----
   const addPerson = useCallback((p) => {
-    setPeople((prev) => [{ presence: 'Presente', schooling: 'No aplica', email: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', ...p, id: `p${Date.now()}`, orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
+    setPeople((prev) => [{ presence: 'Presente', schooling: 'No aplica', employment: 'No aplica', skills: 'Sin experiencia técnica', email: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', ...p, id: `p${Date.now()}`, orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
   }, [setPeople]);
   const updatePerson = useCallback((id, patch) => {
     setPeople((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -694,6 +952,130 @@ export function ArochaProvider({ children }) {
     });
     return true;
   }, [addRequirement, findDuplicateRequirement]);
+
+  // ---- Calculadora de Duración de Abastecimiento ----
+  const supplyDuration = useMemo(() => {
+    const ppl = Math.max(1, demographics.total || 50);
+    const MEALS_PER_DAY = 3;
+
+    // Consumo diario estimado por persona (gramos) — basado en estándares de
+    // refugio y las recetas cargadas. Una comida típica usa ~200-300g de
+    // ingredientes por persona; desayuno ~100-150g.
+    // Calculamos el promedio ponderado de las recetas que tenemos.
+    const avgGramsPerMealByIngredient = {};
+    const recipeCount = recipes.length;
+    if (recipeCount > 0) {
+      recipes.forEach(r => {
+        r.ingredients.forEach(ing => {
+          if (!avgGramsPerMealByIngredient[ing.name]) {
+            avgGramsPerMealByIngredient[ing.name] = { total: 0, count: 0 };
+          }
+          avgGramsPerMealByIngredient[ing.name].total += ing.grams;
+          avgGramsPerMealByIngredient[ing.name].count += 1;
+        });
+      });
+    }
+
+    // Grupos de alimentos y sus ítems en inventario
+    const foodCategories = [
+      'Alimentos', 'Proteínas y Lácteos', 'Hortalizas y Verduras',
+      'Víveres Secos', 'Salsas', 'Bebidas', 'Agua', 'Comida preparada'
+    ];
+    const foodItems = inventory.filter(i => foodCategories.includes(i.category));
+
+    // Para cada ítem alimenticio, calcular cuántos días dura
+    const items = foodItems.map(item => {
+      const gpu = Number(item.gramsPerUnit) || 0;
+      const stock = Number(item.stock) || 0;
+      const totalGrams = gpu > 0 ? stock * gpu : 0;
+
+      // Buscar consumo promedio de este ítem en las recetas
+      const recipeData = avgGramsPerMealByIngredient[item.name];
+      let gramsPerPersonPerMeal = 0;
+      if (recipeData) {
+        gramsPerPersonPerMeal = recipeData.total / recipeData.count;
+      }
+
+      // Si el ítem no aparece en ninguna receta, estimar
+      if (gramsPerPersonPerMeal === 0) {
+        const n = norm(item.name);
+        if (n.includes('pollo') || n.includes('carne') || n.includes('queso') || n.includes('jamon') || n.includes('mortadela')) {
+          gramsPerPersonPerMeal = 80;
+        } else if (item.category === 'Hortalizas y Verduras' || n.includes('yuca') || n.includes('name') || n.includes('ocumo') || n.includes('papa')) {
+          gramsPerPersonPerMeal = 40;
+        } else if (n.includes('lenteja') || n.includes('arroz') || n.includes('pasta') || n.includes('harina') || n.includes('leche') || n.includes('azucar') || n.includes('cafe') || n.includes('mantequilla')) {
+          gramsPerPersonPerMeal = 60;
+        } else if (n.includes('salsa') || n.includes('vinagre') || n.includes('aceite')) {
+          gramsPerPersonPerMeal = 10;
+        } else if (n.includes('refresco') || n.includes('agua') || n.includes('bebida') || n.includes('konga')) {
+          gramsPerPersonPerMeal = 200;
+        } else {
+          gramsPerPersonPerMeal = 50;
+        }
+      }
+
+      // Consumo diario total = gramos/persona/comida × personas × comidas/día
+      // Pero no todos los ítems se usan en TODAS las comidas. Ajustamos:
+      let mealsUsedPerDay = 1;
+      const n = norm(item.name);
+      if (n.includes('arroz') || n.includes('harina') || n.includes('pasta')) mealsUsedPerDay = 2;
+      else if (n.includes('cafe') || n.includes('azucar') || n.includes('leche')) mealsUsedPerDay = 2;
+      else if (n.includes('sal') || n.includes('aceite')) mealsUsedPerDay = 2;
+      else if (n.includes('pollo') || n.includes('carne') || n.includes('queso') || n.includes('jamon') || n.includes('mortadela')) mealsUsedPerDay = 1;
+      else if (item.category === 'Hortalizas y Verduras') mealsUsedPerDay = 1.5;
+      else if (n.includes('salsa') || n.includes('vinagre')) mealsUsedPerDay = 1;
+      else if (n.includes('refresco') || n.includes('konga') || n.includes('bebida')) mealsUsedPerDay = 2;
+      else if (n.includes('agua')) mealsUsedPerDay = 3;
+      else mealsUsedPerDay = 1.5;
+
+      const dailyConsumptionGrams = gramsPerPersonPerMeal * ppl * mealsUsedPerDay;
+      const days = totalGrams > 0 && dailyConsumptionGrams > 0
+        ? Math.floor(totalGrams / dailyConsumptionGrams)
+        : (totalGrams > 0 ? 999 : 0);
+
+      return {
+        name: item.name,
+        category: item.category,
+        stock,
+        unit: item.unit,
+        gpu,
+        totalGrams,
+        dailyConsumptionGrams: Math.round(dailyConsumptionGrams),
+        days,
+        critical: days <= 3,
+        warning: days > 3 && days <= 7,
+      };
+    }).filter(i => i.gpu > 0).sort((a, b) => a.days - b.days);
+
+    // Agrupación por categoría
+    const byCategory = {};
+    items.forEach(i => {
+      if (!byCategory[i.category]) byCategory[i.category] = [];
+      byCategory[i.category].push(i);
+    });
+
+    const categoryDays = Object.entries(byCategory).map(([cat, catItems]) => {
+      const minDays = Math.min(...catItems.map(i => i.days));
+      return { category: cat, minDays, items: catItems };
+    }).sort((a, b) => a.minDays - b.minDays);
+
+    // Bottleneck global
+    const bottleneck = items.length > 0 ? items[0] : null;
+    const overallDays = bottleneck ? bottleneck.days : 0;
+
+    return { items, categoryDays, bottleneck, overallDays, people: ppl, mealsPerDay: MEALS_PER_DAY };
+  }, [inventory, demographics, recipes]);
+
+  // ---- Asistencia Psicológica ----
+  const addPsyRequest = useCallback((req) => {
+    setPsyRequests((prev) => [{ ...req, id: `psy${Date.now()}`, date: new Date().toISOString().slice(0, 10), status: 'Pendiente' }, ...prev]);
+  }, [setPsyRequests]);
+  const updatePsyRequest = useCallback((id, patch) => {
+    setPsyRequests((prev) => prev.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  }, [setPsyRequests]);
+  const deletePsyRequest = useCallback((id) => {
+    setPsyRequests((prev) => prev.filter((r) => r.id !== id));
+  }, [setPsyRequests]);
 
   // ---- Vencimientos ----
   const expiringItems = useMemo(() => {
@@ -961,7 +1343,7 @@ export function ArochaProvider({ children }) {
     recipes, addRecipe,
     people, demographics, addPerson, updatePerson, deletePerson,
     medicineStatusFor, requireMedicine, medDoseToday, registerMedDose, medsLog,
-    hygieneDemand, addHygieneDeficitToRequirements,
+    hygieneDemand, addHygieneDeficitToRequirements, supplyDuration,
     expiringItems, buildWhatsAppReport,
     habitability, updateHabitability, updateBathroom, addBathroom, deleteBathroom, gasDaysLeft,
     logbook, addLogEntry,
@@ -970,6 +1352,7 @@ export function ArochaProvider({ children }) {
     exitPasses, addExitPass, confirmReturn, overduePasses,
     activities, addActivity, updateActivity, deleteActivity, consumeActivityMaterials, markAttendance, pendingExitAlerts,
     kits, registerKit,
+    psyRequests, addPsyRequest, updatePsyRequest, deletePsyRequest,
     stats,
   };
 

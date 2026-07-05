@@ -42,6 +42,32 @@ export default function Dashboard() {
         </button>
       </div>
 
+      {/* Banner de Asistencia Psicológica */}
+      <div className="panel" style={{
+        background: 'rgba(251, 158, 29, 0.08)',
+        borderLeft: '4px solid var(--accent)',
+        display: 'flex',
+        justifyContent: 'space-between',
+        alignItems: 'center',
+        padding: '16px 20px',
+        marginBottom: 20,
+        borderRadius: 12,
+        flexWrap: 'wrap',
+        gap: 12
+      }}>
+        <div style={{ flex: 1, minWidth: 280 }}>
+          <h4 style={{ margin: 0, fontSize: '0.98rem', display: 'flex', alignItems: 'center', gap: 6, color: 'var(--text-1)' }}>
+            🧠 Apoyo Psicológico y Salud Mental Activo
+          </h4>
+          <p style={{ margin: '4px 0 0 0', fontSize: '0.8rem', color: 'var(--text-2)' }}>
+            Damnificados del terremoto sufren pérdidas severas. Canaliza ayuda emocional o contacta a los especialistas de guardia.
+          </p>
+        </div>
+        <button className="btn-primary" onClick={() => navigate('psicologia')} style={{ marginTop: 0 }}>
+          🧠 Asistencia Psicológica
+        </button>
+      </div>
+
       <div className="stats-grid">
         <div className="stat-card" onClick={() => navigate('census')} style={{ cursor: 'pointer' }}>
           <span className="ico">🧑‍🤝‍🧑</span>

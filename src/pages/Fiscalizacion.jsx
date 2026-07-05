@@ -97,6 +97,7 @@ export default function Fiscalizacion() {
                 <span className="detail">
                   {result.code} · {result.item.stock} {result.item.unit} · {result.item.ente}
                   {result.item.notaEntrega ? ` · nota ${result.item.notaEntrega}` : ''}
+                  {result.item.serialNumber ? ` · S/N: ${result.item.serialNumber}` : ''}
                 </span>
                 {canMoveInventory && (
                   <button className="btn-sm btn-confirm" onClick={() => {
@@ -134,6 +135,9 @@ export default function Fiscalizacion() {
                 <div className="qr-code">{i.barcode}</div>
                 <div className="qr-name">{i.name}</div>
                 <div className="qr-meta">{i.stock} {i.unit} · {i.ente}{i.notaEntrega ? ` · ${i.notaEntrega}` : ''}</div>
+                <div className="qr-serial" style={{ fontSize: '0.74rem', borderTop: '1px dashed var(--border-strong)', marginTop: 4, paddingTop: 4, color: 'var(--text-2)' }}>
+                  S/N: {i.serialNumber || '_________________'}
+                </div>
               </div>
             ))}
           </div>
