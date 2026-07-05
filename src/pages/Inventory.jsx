@@ -1,9 +1,10 @@
 import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
-import { CATEGORIES, UNITS, PARISHES } from '../data/mockData';
+import { CATEGORIES, UNITS, ENTES } from '../data/mockData';
+import VenezuelaSelectors from '../components/VenezuelaSelectors';
 import { exportToCSV, exportToExcel } from '../utils/csv';
 
-const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, parish: PARISHES[0], expiryDate: '' };
+const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, ente: 'Otro', isStateAsset: false, notaEntrega: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', expiryDate: '' };
 
 export default function Inventory() {
   const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete, canEditInventory, canMoveInventory, applyMovement, movements, hygieneDemand, addHygieneDeficitToRequirements, demographics, assets, loanAsset, returnAsset, people } = useArocha();
@@ -35,7 +36,7 @@ export default function Inventory() {
 
   const startEdit = (i) => {
     setEditing(i.id);
-    setForm({ name: i.name, category: i.category, unit: i.unit, stock: i.stock, goal: i.goal, unitCost: i.unitCost || 0, gramsPerUnit: i.gramsPerUnit || 0, parish: i.parish, expiryDate: i.expiryDate || '' });
+    setForm({ name: i.name, category: i.category, unit: i.unit, stock: i.stock, goal: i.goal, unitCost: i.unitCost || 0, gramsPerUnit: i.gramsPerUnit || 0, ente: i.ente || 'Otro', isStateAsset: !!i.isStateAsset, notaEntrega: i.notaEntrega || '', state: i.state || 'Miranda', municipality: i.municipality || 'Sucre', parish: i.parish || 'Petare', expiryDate: i.expiryDate || '' });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -58,13 +59,13 @@ export default function Inventory() {
               { key: 'name', label: 'Insumo' }, { key: 'category', label: 'Categoría' },
               { key: 'stock', label: 'Stock Actual' }, { key: 'goal', label: 'Meta' },
               { key: 'unit', label: 'Unidad' }, { key: 'unitCost', label: 'Costo Unitario USD' },
-              { key: 'total', label: 'Valor Total USD' }, { key: 'parish', label: 'Parroquia' },
+              { key: 'total', label: 'Valor Total USD' }, { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' },
             ], 'inventario-almacen')}>📥 CSV</button>
             <button className="btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => exportToExcel(inventory.map((i) => ({ ...i, total: (Number(i.stock) * Number(i.unitCost || 0)).toFixed(2) })), [
               { key: 'name', label: 'Insumo' }, { key: 'category', label: 'Categoría' },
               { key: 'stock', label: 'Stock Actual' }, { key: 'goal', label: 'Meta' },
               { key: 'unit', label: 'Unidad' }, { key: 'unitCost', label: 'Costo Unitario USD' },
-              { key: 'total', label: 'Valor Total USD' }, { key: 'parish', label: 'Parroquia' },
+              { key: 'total', label: 'Valor Total USD' }, { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' },
             ], 'inventario-almacen')}>📥 Excel</button>
           </h1>
           <p className="page-sub">
@@ -116,15 +117,31 @@ export default function Inventory() {
                 <label>Gramos por unidad (si es comida)</label>
                 <input type="number" min="0" value={form.gramsPerUnit} onChange={(e) => setForm({ ...form, gramsPerUnit: e.target.value })} placeholder="0 si no aplica" />
               </div>
+              <VenezuelaSelectors
+                stateValue={form.state}
+                municipalityValue={form.municipality}
+                parishValue={form.parish}
+                onChange={({ state, municipality, parish }) => setForm({ ...form, state, municipality, parish })}
+              />
               <div className="field">
-                <label>Parroquia</label>
-                <select value={form.parish} onChange={(e) => setForm({ ...form, parish: e.target.value })}>
-                  {PARISHES.map((p) => <option key={p}>{p}</option>)}
+                <label>Ente donante</label>
+                <select value={form.ente} onChange={(e) => setForm({ ...form, ente: e.target.value })}>
+                  {ENTES.map((en) => <option key={en}>{en}</option>)}
                 </select>
+              </div>
+              <div className="field">
+                <label>Nota de entrega</label>
+                <input value={form.notaEntrega} onChange={(e) => setForm({ ...form, notaEntrega: e.target.value })} placeholder="Ej: 2026-215 / s/n" />
               </div>
               <div className="field">
                 <label>Fecha de vencimiento (opcional)</label>
                 <input type="date" value={form.expiryDate} onChange={(e) => setForm({ ...form, expiryDate: e.target.value })} />
+              </div>
+              <div className="field" style={{ gridColumn: 'span 2', display: 'flex', alignItems: 'center' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', marginBottom: 0 }}>
+                  <input type="checkbox" checked={form.isStateAsset} onChange={(e) => setForm({ ...form, isStateAsset: e.target.checked })} style={{ width: 'auto' }} />
+                  🏛️ Bien del Estado (activar fiscalización con código de barras)
+                </label>
               </div>
             </div>
             <button type="submit" className="btn-primary">{editing ? 'Guardar cambios' : 'Agregar al inventario'}</button>

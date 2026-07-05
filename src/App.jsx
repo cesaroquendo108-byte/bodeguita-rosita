@@ -6,6 +6,7 @@ import Census from './pages/Census';
 import Wallet from './pages/Wallet';
 import Requirements from './pages/Requirements';
 import Inventory from './pages/Inventory';
+import Fiscalizacion from './pages/Fiscalizacion';
 import Planner from './pages/Planner';
 import Activities from './pages/Activities';
 import Habitability from './pages/Habitability';
@@ -28,6 +29,7 @@ export default function App() {
         {view === 'wallet' && <Wallet />}
         {view === 'requirements' && <Requirements />}
         {view === 'inventory' && <Inventory />}
+        {view === 'fiscalizacion' && <Fiscalizacion />}
         {view === 'planner' && <Planner />}
         {view === 'activities' && <Activities />}
         {view === 'habitability' && <Habitability />}

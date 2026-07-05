@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
-import { SEXES, CONDITIONS, PARISHES, PRESENCE, SCHOOLING } from '../data/mockData';
+import { SEXES, CONDITIONS, PRESENCE, SCHOOLING } from '../data/mockData';
+import VenezuelaSelectors from '../components/VenezuelaSelectors';
 import { exportToCSV, exportToExcel } from '../utils/csv';
 
 const compressImage = (file, maxWidth, maxHeight, quality = 0.75) => {
@@ -35,7 +36,7 @@ const compressImage = (file, maxWidth, maxHeight, quality = 0.75) => {
   });
 };
 
-const EMPTY = { name: '', age: '', ci: '', sex: SEXES[0], condition: 'Ninguna', medication: 'Ninguna', parish: PARISHES[0], presence: 'Presente', schooling: 'No aplica', photo: '', ci_photo: '' };
+const EMPTY = { name: '', age: '', ci: '', email: '', sex: SEXES[0], condition: 'Ninguna', medication: 'Ninguna', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', presence: 'Presente', schooling: 'No aplica', photo: '', ci_photo: '' };
 
 export default function Census() {
   const {
@@ -105,7 +106,13 @@ export default function Census() {
       const r = await fetch(`/api/cedula?nacionalidad=${cedulaLookup.nac}&cedula=${digits}`);
       const d = await r.json();
       if (d.status === 200) {
-        setForm((f) => ({ ...f, name: d.nombre, ci: d.cedula }));
+        setForm((f) => ({ 
+          ...f, 
+          name: d.nombre, 
+          ci: d.cedula,
+          sex: d.sexo || f.sex,
+          age: d.edad !== undefined && d.edad !== null ? String(d.edad) : f.age
+        }));
         setCedulaLookup((s) => ({ ...s, loading: false, ok: true, msg: `✓ ${d.nombre}${d.estado ? ` · ${d.estado}` : ''}` }));
         
         // Consultar RedAyuda en segundo plano
@@ -152,10 +159,13 @@ export default function Census() {
       name: p.name,
       age: p.age,
       ci: p.ci,
+      email: p.email || '',
       sex: p.sex,
       condition: p.condition,
       medication: p.medication,
-      parish: p.parish || PARISHES[0],
+      state: p.state || 'Miranda',
+      municipality: p.municipality || 'Sucre',
+      parish: p.parish || 'Petare',
       presence: p.presence || 'Presente',
       schooling: p.schooling || 'No aplica',
       photo: p.photo || '',
@@ -171,7 +181,7 @@ export default function Census() {
     { key: 'name', label: 'Nombre Completo' }, { key: 'age', label: 'Edad' },
     { key: 'ci', label: 'Cédula (C.I.)' }, { key: 'sex', label: 'Sexo' },
     { key: 'condition', label: 'Afectación Médica' }, { key: 'medication', label: 'Medicación' },
-    { key: 'parish', label: 'Parroquia' }, { key: 'presence', label: 'Presencia' },
+    { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' }, { key: 'presence', label: 'Presencia' },
     { key: 'schooling', label: 'Escolaridad' },
   ], 'censo-damnificados');
 
@@ -179,7 +189,7 @@ export default function Census() {
     { key: 'name', label: 'Nombre Completo' }, { key: 'age', label: 'Edad' },
     { key: 'ci', label: 'Cédula (C.I.)' }, { key: 'sex', label: 'Sexo' },
     { key: 'condition', label: 'Afectación Médica' }, { key: 'medication', label: 'Medicación' },
-    { key: 'parish', label: 'Parroquia' }, { key: 'presence', label: 'Presencia' },
+    { key: 'state', label: 'Estado' }, { key: 'municipality', label: 'Municipio' }, { key: 'parish', label: 'Parroquia' }, { key: 'presence', label: 'Presencia' },
     { key: 'schooling', label: 'Escolaridad' },
   ], 'censo-damnificados');
 
@@ -233,15 +243,13 @@ export default function Census() {
           <h3 className="panel-title">{editing ? '✏️ Editar ficha' : '➕ Nueva ficha'}</h3>
           <form onSubmit={submit}>
             <div className="form-row">
-              <div className="field" style={{ gridColumn: 'span 2' }}><label>Nombre completo</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} autoFocus /></div>
-              <div className="field"><label>Edad</label><input type="number" inputMode="numeric" min="0" max="120" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
               <div className="field" style={{ gridColumn: 'span 2' }}>
                 <label>Cédula (C.I.) — 🔍 busca el nombre en el CNE</label>
                 <div style={{ display: 'flex', gap: 6 }}>
                   <select value={cedulaLookup.nac} onChange={(e) => setCedulaLookup((s) => ({ ...s, nac: e.target.value }))} style={{ flex: '0 0 58px' }}>
                     <option>V</option><option>E</option>
                   </select>
-                  <input inputMode="numeric" value={form.ci} onChange={(e) => setForm({ ...form, ci: e.target.value })} placeholder="12345678" style={{ flex: 1 }} />
+                  <input inputMode="numeric" value={form.ci} onChange={(e) => setForm({ ...form, ci: e.target.value })} placeholder="12345678" style={{ flex: 1 }} autoFocus />
                   <button type="button" className="btn-ghost" onClick={buscarCedula} disabled={cedulaLookup.loading} title="Autocompletar nombre desde el CNE" style={{ flex: '0 0 auto', padding: '0 12px' }}>
                     {cedulaLookup.loading ? '…' : '🔍'}
                   </button>
@@ -264,10 +272,18 @@ export default function Census() {
                   </div>
                 )}
               </div>
+              <div className="field" style={{ gridColumn: 'span 2' }}><label>Nombre completo</label><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></div>
+              <div className="field"><label>Edad</label><input type="number" inputMode="numeric" min="0" max="120" value={form.age} onChange={(e) => setForm({ ...form, age: e.target.value })} /></div>
               <div className="field"><label>Sexo</label><select value={form.sex} onChange={(e) => setForm({ ...form, sex: e.target.value })}>{SEXES.map((s) => <option key={s}>{s}</option>)}</select></div>
               <div className="field"><label>Afectación</label><select value={form.condition} onChange={(e) => setForm({ ...form, condition: e.target.value })}>{CONDITIONS.map((c) => <option key={c}>{c}</option>)}</select></div>
+              <div className="field" style={{ gridColumn: 'span 2' }}><label>Correo electrónico (para notificaciones)</label><input type="email" inputMode="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} placeholder="correo@ejemplo.com (opcional)" /></div>
               <div className="field" style={{ gridColumn: 'span 2' }}><label>Medicación específica</label><input value={form.medication} onChange={(e) => setForm({ ...form, medication: e.target.value })} placeholder='Ej: Losartán 50mg, o "Ninguna"' /></div>
-              <div className="field"><label>Parroquia</label><select value={form.parish} onChange={(e) => setForm({ ...form, parish: e.target.value })}>{PARISHES.map((p) => <option key={p}>{p}</option>)}</select></div>
+              <VenezuelaSelectors
+                stateValue={form.state}
+                municipalityValue={form.municipality}
+                parishValue={form.parish}
+                onChange={({ state, municipality, parish }) => setForm({ ...form, state, municipality, parish })}
+              />
               <div className="field"><label>Presencia</label><select value={form.presence} onChange={(e) => setForm({ ...form, presence: e.target.value })}>{PRESENCE.map((p) => <option key={p}>{p}</option>)}</select></div>
               <div className="field"><label>Escolaridad (menores)</label><select value={form.schooling} onChange={(e) => setForm({ ...form, schooling: e.target.value })}>{SCHOOLING.map((s) => <option key={s}>{s}</option>)}</select></div>
               <div className="field">
@@ -301,7 +317,7 @@ export default function Census() {
                   ? <span className="badge adquirido" style={{ textTransform: 'none' }}>✓ En stock ({st.stock})</span>
                   : <span className="missing">⚠ {st.label}</span>)}
                 {shortage && can('req.add') && !required[p.id] && (
-                  <button className="btn-sm btn-edit" onClick={() => { requireMedicine(p.medication); setRequired((prev) => ({ ...prev, [p.id]: true })); }}>➕ Requerir</button>
+                  <button className="btn-sm btn-edit" onClick={() => { requireMedicine(p.medication, p); setRequired((prev) => ({ ...prev, [p.id]: true })); }}>➕ Requerir</button>
                 )}
                 {can('meds.log') && (
                   dose
@@ -421,6 +437,9 @@ export default function Census() {
                       </span>
                       <div>
                         <div>{p.name}</div>
+                        <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', fontWeight: 'normal' }}>
+                          📍 {p.parish || 'Petare'} ({p.state || 'Miranda'})
+                        </div>
                         {p.ci_photo && <a href={p.ci_photo} target="_blank" rel="noreferrer" style={{ fontSize: '0.7rem', color: 'var(--accent)', textDecoration: 'underline', fontWeight: 'normal' }}>Ver C.I. 📇</a>}
                       </div>
                     </div>

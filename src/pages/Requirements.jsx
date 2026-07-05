@@ -1,8 +1,9 @@
 import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
-import { URGENCIES, REQ_STATUSES, PARISHES } from '../data/mockData';
+import { URGENCIES, REQ_STATUSES } from '../data/mockData';
+import VenezuelaSelectors from '../components/VenezuelaSelectors';
 
-const EMPTY = { item: '', qty: 1, cost: '', urgency: 'Medio', parish: PARISHES[0], status: 'Pendiente' };
+const EMPTY = { item: '', qty: 1, cost: '', urgency: 'Medio', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', status: 'Pendiente' };
 const badgeClass = (s) => ({
   'Crítico': 'critico', 'Alto': 'alto', 'Medio': 'medio', 'Bajo': 'bajo',
   'Pendiente': 'pendiente', 'En camino': 'encamino', 'Adquirido': 'adquirido',
@@ -36,9 +37,14 @@ export default function Requirements() {
     setForm(EMPTY); setEditing(null); setShowForm(false);
   };
 
+  const uniqueParishes = useMemo(() => {
+    const list = requirements.map(r => r.parish || 'Petare');
+    return Array.from(new Set(list)).sort();
+  }, [requirements]);
+
   const startEdit = (r) => {
     setEditing(r.id);
-    setForm({ item: r.item, qty: r.qty, cost: r.cost, urgency: r.urgency, parish: r.parish, status: r.status });
+    setForm({ item: r.item, qty: r.qty, cost: r.cost, urgency: r.urgency, state: r.state || 'Miranda', municipality: r.municipality || 'Sucre', parish: r.parish || 'Petare', status: r.status });
     setShowForm(true);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -87,12 +93,12 @@ export default function Requirements() {
                   {URGENCIES.map((u) => <option key={u}>{u}</option>)}
                 </select>
               </div>
-              <div className="field">
-                <label>Parroquia</label>
-                <select value={form.parish} onChange={(e) => setForm({ ...form, parish: e.target.value })}>
-                  {PARISHES.map((p) => <option key={p}>{p}</option>)}
-                </select>
-              </div>
+              <VenezuelaSelectors
+                stateValue={form.state}
+                municipalityValue={form.municipality}
+                parishValue={form.parish}
+                onChange={({ state, municipality, parish }) => setForm({ ...form, state, municipality, parish })}
+              />
               <div className="field">
                 <label>Estado</label>
                 <select value={form.status} onChange={(e) => setForm({ ...form, status: e.target.value })}>
@@ -111,7 +117,7 @@ export default function Requirements() {
             <label>Parroquia</label>
             <select value={parishFilter} onChange={(e) => setParishFilter(e.target.value)}>
               <option>Todas</option>
-              {PARISHES.map((p) => <option key={p}>{p}</option>)}
+              {uniqueParishes.map((p) => <option key={p}>{p}</option>)}
             </select>
           </div>
           <div className="field" style={{ marginBottom: 0 }}>
@@ -137,7 +143,7 @@ export default function Requirements() {
                   <td>{r.qty}</td>
                   <td>${Number(r.cost).toFixed(2)}</td>
                   <td><span className={`badge ${badgeClass(r.urgency)}`}>{r.urgency}</span></td>
-                  <td>{r.parish}</td>
+                  <td>{r.parish || 'Petare'} ({r.state || 'Miranda'})</td>
                   <td>
                     <select
                       className="badge"

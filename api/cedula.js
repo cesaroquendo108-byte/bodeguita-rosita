@@ -39,6 +39,49 @@ function buildProxyAgents(proxyUrl, targetUrl) {
   return { httpAgent, httpsAgent };
 }
 
+function calculateAge(birthDateString) {
+  if (!birthDateString || birthDateString === '0000-00-00') return null;
+  const birthDate = new Date(birthDateString);
+  if (isNaN(birthDate.getTime())) return null;
+  const today = new Date();
+  let age = today.getFullYear() - birthDate.getFullYear();
+  const m = today.getMonth() - birthDate.getMonth();
+  if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+    age--;
+  }
+  return age;
+}
+
+function guessGender(name) {
+  if (!name) return null;
+  const first = name.trim().split(' ')[0].toUpperCase();
+  
+  const maleNames = [
+    'ANDREA', 'ANGEL', 'ARIEL', 'JEAN', 'RENE', 'JESUS', 'JOSE', 'JUAN', 'CESAR', 'AUGUSTO', 
+    'CARLOS', 'LUIS', 'MANUEL', 'PEDRO', 'MIGUEL', 'ALBERTO', 'JAVIER', 'FRANCISCO', 'JORGE', 
+    'ENRIQUE', 'ANTONIO', 'RAMON', 'RAFAEL', 'DANIEL', 'DAVID', 'JONATHAN', 'EDWARD', 'ALEXANDER', 
+    'VICTOR', 'EDGAR', 'HECTOR', 'WILMER', 'ORLANDO', 'FRANKLIN', 'EDWIN', 'RICHARD', 'GUSTAVO', 
+    'JOSHUA', 'ELIA', 'ELIAS', 'LUCA', 'MATIA', 'TOBIA', 'GIOVANNY', 'YONNY', 'JHONNY', 'FREDDY', 
+    'HENRY', 'HARRY', 'JIMMY', 'DANNY'
+  ];
+  
+  const femaleNames = [
+    'MARIA', 'KHARLA', 'ESPERANZA', 'YULLIANY', 'CARMEN', 'ISABEL', 'BEATRIZ', 'RAQUEL', 'IRENE', 
+    'GENESIS', 'YOSBELY', 'YELITZA', 'NAYIBETH', 'MILAGROS', 'MERCEDES', 'INÉS', 'GLADYS', 'NURYS', 
+    'LISBETH', 'YUDITH', 'ELIZABETH', 'YULITZA', 'MARIBEL', 'YELITZE', 'DEYSI', 'ANNY', 'NANCY', 
+    'LIDIA', 'LIDY', 'SARA', 'RUTH', 'ESTHER'
+  ];
+  
+  if (maleNames.includes(first)) return 'Masculino';
+  if (femaleNames.includes(first)) return 'Femenino';
+  
+  if (/[AYH]$/i.test(first)) {
+    return 'Femenino';
+  }
+  
+  return null;
+}
+
 // Extrae cada campo desde su etiqueta hasta la etiqueta siguiente (robusto).
 function parseCne(html) {
   const $ = cheerio.load(html);
@@ -98,6 +141,56 @@ export default async function handler(req, res) {
     return res.status(200).json(hit.data);
   }
 
+  // --- INTEGRACIÓN DE CEDULA.COM.VE API ---
+  const appId = process.env.CEDULA_APP_ID;
+  const token = process.env.CEDULA_TOKEN;
+
+  if (appId && token) {
+    try {
+      const apiRes = await axios.get('https://api.cedula.com.ve/api/v1', {
+        params: {
+          app_id: appId,
+          token: token,
+          nacionalidad: nacionalidad,
+          cedula: cedula,
+        },
+        timeout: Number(process.env.CEDULA_TIMEOUT_MS || 8000),
+      });
+
+      const resData = apiRes.data;
+      if (resData && !resData.error && resData.data) {
+        const d = resData.data;
+        const nombre = d.nombre_completo
+          || [d.primer_nombre, d.segundo_nombre, d.primer_apellido, d.segundo_apellido].filter(Boolean).join(' ')
+          || '';
+
+        if (nombre) {
+          const cne = d.cne || {};
+          const calculatedAge = calculateAge(d.fecha_nac);
+          const guessedSex = guessGender(nombre);
+          const payload = {
+            status: 200,
+            cedula: key,
+            nacionalidad,
+            nombre: nombre.toUpperCase().trim(),
+            estado: (cne.estado || d.estado || '').toUpperCase().trim(),
+            municipio: (cne.municipio || d.municipio || '').toUpperCase().trim(),
+            parroquia: (cne.parroquia || d.parroquia || '').toUpperCase().trim(),
+            centro: (cne.centro_electoral || cne.centro || d.centro || d.centro_votacion || '').toUpperCase().trim(),
+            direccion: (d.direccion || '').toUpperCase().trim(),
+            edad: calculatedAge,
+            sexo: guessedSex,
+          };
+          cache.set(key, { at: Date.now(), data: payload });
+          res.setHeader('X-Source', 'CEDULA_API');
+          return res.status(200).json(payload);
+        }
+      }
+    } catch (err) {
+      console.warn('Error al consultar Cedula.com.ve API, intentando consulta directa CNE:', err.message);
+    }
+  }
+
   const url = `${CNE_BASE}?nacionalidad=${nacionalidad}&cedula=${cedula}`;
   const proxyUrl = process.env.PROXY_URL || '';
 
@@ -132,6 +225,7 @@ export default async function handler(req, res) {
     return res.status(404).json({ status: 404, cedula: key, error: 'Cédula no registrada en el CNE.' });
   }
 
+  const guessedSex = guessGender(data.nombre);
   const payload = {
     status: 200,
     cedula: key,
@@ -142,6 +236,8 @@ export default async function handler(req, res) {
     parroquia: data.parroquia,
     centro: data.centro,
     direccion: data.direccion,
+    edad: null,
+    sexo: guessedSex,
   };
   cache.set(key, { at: Date.now(), data: payload });
 

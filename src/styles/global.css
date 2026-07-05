@@ -103,6 +103,27 @@ input, select, textarea { font-family: inherit; }
   width: 100%; background: var(--bg); border: 1px solid var(--border-strong); color: var(--text-1);
   padding: 11px 13px; border-radius: var(--radius-sm); font-size: 0.9rem; outline: none; transition: border-color 0.15s;
 }
+.field input[type="file"] {
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.field input[type="file"]::file-selector-button {
+  background: var(--card-2);
+  color: var(--text-2);
+  border: 1px solid var(--border-strong);
+  padding: 5px 12px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.8rem;
+  margin-right: 10px;
+  transition: all 0.15s;
+}
+.field input[type="file"]::file-selector-button:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
 .field input:focus, .field select:focus { border-color: var(--accent-light); }
 .form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; }
 .btn-primary {
@@ -344,4 +365,22 @@ button:active, .stat-card:active, .meal-cell:active, .org-card:active {
   background: var(--critical-bg);
   color: var(--critical);
   border-color: var(--critical);
+}
+
+/* ============ Fiscalización: etiquetas QR ============ */
+.qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+.qr-label {
+  border: 1px solid var(--border-strong); border-radius: 10px; padding: 12px;
+  text-align: center; background: var(--card-2); break-inside: avoid;
+}
+.qr-label .qr-code { font-family: monospace; font-weight: 800; margin-top: 8px; color: var(--accent-light); font-size: 0.9rem; }
+.qr-label .qr-name { font-size: 0.82rem; font-weight: 600; margin-top: 4px; }
+.qr-label .qr-meta { font-size: 0.68rem; color: var(--text-3); margin-top: 3px; }
+#fisc-reader video { border-radius: 12px; }
+@media print {
+  .sidebar, .bottom-nav, .no-print, .page-head button { display: none !important; }
+  body, .main { background: #fff !important; }
+  .qr-label { border-color: #999 !important; background: #fff !important; }
+  .qr-label .qr-code, .qr-label .qr-name, .qr-label .qr-meta { color: #000 !important; }
+  .qr-grid { grid-template-columns: repeat(4, 1fr); }
 }

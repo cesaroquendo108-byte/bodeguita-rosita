@@ -1,34 +1,45 @@
 export const ORG = {
   id: 'arocha-1',
-  name: 'Refugio Arocha',
+  name: 'Refugio J.J. Arocha',
   location: 'Municipio Sucre, Miranda',
   verified: true,
 };
 
 export const PARISHES = ['Petare', 'Leoncio Martínez', 'La Dolorita', 'Caucagüita', 'Filas de Mariche'];
 
+// Categorías estilo supermercado (incluye bienes del estado: mobiliario, electrodomésticos, oficina)
 export const CATEGORIES = [
   { id: 'Alimentos', icon: '🥫' },
-  { id: 'Comida preparada', icon: '🍲' },
+  { id: 'Bebidas', icon: '🥤' },
   { id: 'Agua', icon: '💧' },
+  { id: 'Comida preparada', icon: '🍲' },
   { id: 'Medicinas', icon: '💊' },
   { id: 'Insumos médicos', icon: '🩺' },
   { id: 'Higiene', icon: '🧼' },
+  { id: 'Limpieza', icon: '🧹' },
+  { id: 'Lencería', icon: '🧺' },
   { id: 'Ropa', icon: '👕' },
   { id: 'Colchonetas', icon: '🛏️' },
-  { id: 'Juguetes', icon: '🧸' },
+  { id: 'Electrodomésticos', icon: '🔌' },
+  { id: 'Mobiliario', icon: '🪑' },
+  { id: 'Oficina', icon: '📎' },
+  { id: 'Iluminación', icon: '💡' },
   { id: 'Bebés', icon: '🍼' },
   { id: 'Energía/Gas', icon: '🔋' },
+  { id: 'Juguetes', icon: '🧸' },
   { id: 'Voluntarios', icon: '🙋' },
 ];
+
+// Entes donantes (para fiscalización / trazabilidad de bienes del estado)
+export const ENTES = ['CORPOELEC', 'Concejo Municipal', 'Donación China', 'Funsasen', 'Venezuela Productiva', 'Otro'];
 
 export const WALLET_CATEGORIES = ['Donación', 'Alimentos', 'Medicinas', 'Aseo', 'Gas/Energía', 'Transporte', 'Servicios', 'Infraestructura', 'Otro'];
 export const URGENCIES = ['Crítico', 'Alto', 'Medio', 'Bajo'];
 export const REQ_STATUSES = ['Pendiente', 'En camino', 'Adquirido'];
-export const UNITS = ['unidades', 'kg', 'litros', 'paquetes', 'cajas', 'botellones', 'latas', 'bombonas'];
+export const UNITS = ['unidades', 'kg', 'litros', 'paquetes', 'cajas', 'botellones', 'latas', 'bombonas', 'rollos', 'garrafas', 'bultos', 'resmas', 'juegos', 'botellas'];
 export const DAYS = ['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'];
 export const MEALS = ['Desayuno', 'Almuerzo', 'Cena'];
-export const SEXES = ['Femenino', 'Masculino'];
+export const SEXES = ['Sin determinar', 'Femenino', 'Masculino'];
 export const CONDITIONS = ['Ninguna', 'Hipertensión', 'Diabetes', 'Asma', 'Discapacidad motora', 'Embarazo', 'Otra'];
 export const PRESENCE = ['Presente', 'Ausente temporal', 'Egresado'];
 export const SCHOOLING = ['No aplica', 'Escolarizado', 'Desescolarizado', 'En tutoría'];
@@ -43,116 +54,141 @@ export const ROLES = {
   regular: { label: 'Regular', desc: 'Solo lectura de los datos del refugio.' },
 };
 
-// Administradores raíz (siempre admin, aunque la BD falle)
 export const DEFAULT_ADMINS = ['cesaroquendo10@gmail.com', 'rosa.acosta05@gmail.com', 'mama@refugio.org'];
 export const OWNER_EMAIL = 'mama@refugio.org';
 
-// ---- Censo (con presencia diaria y escolaridad) ----
-export const mockPeople = [
-  { id: 'p1', orgId: 'arocha-1', name: 'María Rodríguez', age: 42, ci: '12.345.678', sex: 'Femenino', condition: 'Hipertensión', medication: 'Losartán 50mg', parish: 'Petare', presence: 'Presente', schooling: 'No aplica' },
-  { id: 'p2', orgId: 'arocha-1', name: 'Carlos Espinoza', age: 8, ci: '—', sex: 'Masculino', condition: 'Asma', medication: 'Albuterol inhalador', parish: 'Petare', presence: 'Presente', schooling: 'Desescolarizado' },
-  { id: 'p3', orgId: 'arocha-1', name: 'Juana Pérez', age: 67, ci: '4.567.890', sex: 'Femenino', condition: 'Ninguna', medication: 'Ninguna', parish: 'Petare', presence: 'Presente', schooling: 'No aplica' },
-];
+// Genera el próximo código de barras ARO-#### a partir del inventario.
+export function nextBarcode(inventory) {
+  const nums = (inventory || [])
+    .map((i) => /^ARO-(\d+)$/.exec(i.barcode || ''))
+    .filter(Boolean)
+    .map((m) => Number(m[1]));
+  const next = (nums.length ? Math.max(...nums) : 0) + 1;
+  return `ARO-${String(next).padStart(4, '0')}`;
+}
 
-// ---- Billetera ----
-export const mockTransactions = [
-  { id: 't0', orgId: 'arocha-1', concept: 'Saldo inicial de caja', category: 'Otro', type: 'Ingreso', currency: 'USD', amount: 1250, date: '1 jul. 2026, 08:00 a. m.' },
-];
+// ---- Censo (VACÍO — los refugiados se registran a medida que llegan) ----
+export const mockPeople = [];
 
-// ---- Inventario ----
+// ---- Billetera (limpia) ----
+export const mockTransactions = [];
+
+// ---- Inventario REAL (recepciones del 04/07/2026) con fiscalización ----
+// Campos: barcode (código de barras/QR), ente (donante), isStateAsset (bien del estado), notaEntrega.
+const P = 'Petare';
+let _bc = 0;
+const bc = () => `ARO-${String(++_bc).padStart(4, '0')}`;
+const item = (name, category, unit, stock, opts = {}) => ({
+  id: `i${_bc + 1}`, orgId: 'arocha-1', barcode: bc(), name, category, unit,
+  stock, goal: opts.goal ?? stock, unitCost: opts.unitCost ?? 0, gramsPerUnit: opts.gpu ?? 0,
+  ente: opts.ente || 'Otro', isStateAsset: opts.state ?? false, notaEntrega: opts.nota || '', parish: P,
+});
+
 export const mockInventory = [
-  { id: 'i1', orgId: 'arocha-1', name: 'Botellones de agua potable 5L', category: 'Agua', unit: 'botellones', stock: 10, goal: 60, unitCost: 2, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i2', orgId: 'arocha-1', name: 'Bolsas de basura negras (paq. x10)', category: 'Higiene', unit: 'paquetes', stock: 5, goal: 20, unitCost: 1.5, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i3', orgId: 'arocha-1', name: 'Cloro concentrado 1L', category: 'Higiene', unit: 'litros', stock: 2, goal: 15, unitCost: 1.2, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i4', orgId: 'arocha-1', name: 'Colchonetas individuales', category: 'Colchonetas', unit: 'unidades', stock: 15, goal: 30, unitCost: 20, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i5', orgId: 'arocha-1', name: 'Harina PAN 1kg', category: 'Alimentos', unit: 'paquetes', stock: 25, goal: 120, unitCost: 1.1, gramsPerUnit: 1000, parish: 'Petare' },
-  { id: 'i6', orgId: 'arocha-1', name: 'Atún en lata', category: 'Alimentos', unit: 'latas', stock: 30, goal: 150, unitCost: 1.3, gramsPerUnit: 140, parish: 'Petare', expiryDate: '2026-07-12' },
-  { id: 'i7', orgId: 'arocha-1', name: 'Sardinas en lata', category: 'Alimentos', unit: 'latas', stock: 12, goal: 100, unitCost: 1, gramsPerUnit: 120, parish: 'Petare', expiryDate: '2026-09-30' },
-  { id: 'i8', orgId: 'arocha-1', name: 'Arroz 1kg', category: 'Alimentos', unit: 'paquetes', stock: 20, goal: 100, unitCost: 1, gramsPerUnit: 1000, parish: 'Petare' },
-  { id: 'i9', orgId: 'arocha-1', name: 'Lentejas', category: 'Alimentos', unit: 'paquetes', stock: 4, goal: 60, unitCost: 1.4, gramsPerUnit: 500, parish: 'La Dolorita' },
-  { id: 'i10', orgId: 'arocha-1', name: 'Pasta 1kg', category: 'Alimentos', unit: 'paquetes', stock: 18, goal: 80, unitCost: 0.9, gramsPerUnit: 1000, parish: 'Petare' },
-  { id: 'i11', orgId: 'arocha-1', name: 'Salsa de tomate', category: 'Alimentos', unit: 'unidades', stock: 8, goal: 60, unitCost: 1.1, gramsPerUnit: 400, parish: 'Petare' },
-  { id: 'i12', orgId: 'arocha-1', name: 'Pollo', category: 'Alimentos', unit: 'kg', stock: 6, goal: 40, unitCost: 3.5, gramsPerUnit: 1000, parish: 'Petare' },
-  { id: 'i13', orgId: 'arocha-1', name: 'Legumbres/Verduras', category: 'Alimentos', unit: 'kg', stock: 5, goal: 40, unitCost: 1.8, gramsPerUnit: 1000, parish: 'Caucagüita' },
-  { id: 'i14', orgId: 'arocha-1', name: 'Aceite vegetal', category: 'Alimentos', unit: 'litros', stock: 3, goal: 20, unitCost: 2.5, gramsPerUnit: 1000, parish: 'Petare' },
-  { id: 'i15', orgId: 'arocha-1', name: 'Mantequilla', category: 'Alimentos', unit: 'unidades', stock: 2, goal: 15, unitCost: 2, gramsPerUnit: 500, parish: 'Petare' },
-  { id: 'i16', orgId: 'arocha-1', name: 'Sal', category: 'Alimentos', unit: 'kg', stock: 4, goal: 10, unitCost: 0.5, gramsPerUnit: 1000, parish: 'Petare' },
-  { id: 'i17', orgId: 'arocha-1', name: 'Paracetamol 500mg', category: 'Medicinas', unit: 'cajas', stock: 2, goal: 20, unitCost: 3, gramsPerUnit: 0, parish: 'Leoncio Martínez', expiryDate: '2026-07-08' },
-  { id: 'i18', orgId: 'arocha-1', name: 'Nebulizadores', category: 'Insumos médicos', unit: 'unidades', stock: 1, goal: 4, unitCost: 25, gramsPerUnit: 0, parish: 'Leoncio Martínez' },
-  { id: 'i19', orgId: 'arocha-1', name: 'Pañales (paquete)', category: 'Bebés', unit: 'paquetes', stock: 6, goal: 40, unitCost: 6, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i20', orgId: 'arocha-1', name: 'Jabón líquido 1L', category: 'Higiene', unit: 'litros', stock: 4, goal: 20, unitCost: 2, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i21', orgId: 'arocha-1', name: 'Hojas blancas (resma)', category: 'Juguetes', unit: 'paquetes', stock: 1, goal: 5, unitCost: 4, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i22', orgId: 'arocha-1', name: 'Colores (caja x12)', category: 'Juguetes', unit: 'cajas', stock: 3, goal: 15, unitCost: 2.5, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i23', orgId: 'arocha-1', name: 'Toallas sanitarias (paq.)', category: 'Higiene', unit: 'paquetes', stock: 4, goal: 30, unitCost: 2, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i24', orgId: 'arocha-1', name: 'Fórmula infantil (lata)', category: 'Bebés', unit: 'latas', stock: 2, goal: 12, unitCost: 8, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i25', orgId: 'arocha-1', name: 'Velas (paquete)', category: 'Energía/Gas', unit: 'paquetes', stock: 3, goal: 15, unitCost: 1, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i26', orgId: 'arocha-1', name: 'Linternas', category: 'Energía/Gas', unit: 'unidades', stock: 2, goal: 8, unitCost: 4, gramsPerUnit: 0, parish: 'Petare' },
-  { id: 'i27', orgId: 'arocha-1', name: 'Baterías AA (paq. x4)', category: 'Energía/Gas', unit: 'paquetes', stock: 3, goal: 12, unitCost: 3, gramsPerUnit: 0, parish: 'Petare' },
+  // === Donación China (04/07) ===
+  item('Papel higiénico (rollos)', 'Higiene', 'rollos', 336, { ente: 'Donación China' }),
+  item('Refresco 2L', 'Bebidas', 'botellas', 30, { ente: 'Donación China' }),
+  item('Arroz (paquete 1kg)', 'Alimentos', 'paquetes', 96, { ente: 'Donación China', gpu: 1000 }),
+  item('Harina Juana (paquete 1kg)', 'Alimentos', 'paquetes', 120, { ente: 'Donación China', gpu: 1000 }),
+  item('Agua mineral', 'Agua', 'litros', 7, { ente: 'Donación China' }),
+
+  // === CORPOELEC — Nota de Entrega 2026-215 / 2026-216 (bienes del estado) ===
+  item('Juegos de sábanas individuales', 'Lencería', 'juegos', 50, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Toallas de baño', 'Lencería', 'unidades', 50, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Lavadora/secadora Daewoo 9kg', 'Electrodomésticos', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Papel higiénico (bulto)', 'Higiene', 'bultos', 5, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Nevera Daewoo', 'Electrodomésticos', 'unidades', 5, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Cafetera Sankey', 'Electrodomésticos', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Microondas Sansy', 'Electrodomésticos', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Filtro de agua Hyundai', 'Electrodomésticos', 'unidades', 5, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Televisor 32"', 'Electrodomésticos', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Sillas plásticas', 'Mobiliario', 'unidades', 40, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Literas', 'Mobiliario', 'unidades', 2, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Colchones', 'Colchonetas', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Aire acondicionado 14.500 BTU', 'Electrodomésticos', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+
+  // === CORPOELEC — sin nota de entrega (limpieza, oficina, mobiliario) ===
+  item('Cloro 3.75L (garrafa)', 'Limpieza', 'garrafas', 4, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Desinfectante 3.75L (garrafa)', 'Limpieza', 'garrafas', 4, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Desengrasante 3.75L (garrafa)', 'Limpieza', 'garrafas', 4, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Jabón líquido 3.75L (garrafa)', 'Limpieza', 'garrafas', 4, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Cepillos de barrer', 'Limpieza', 'unidades', 24, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Palos de escoba', 'Limpieza', 'unidades', 48, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Palas recogedoras', 'Limpieza', 'unidades', 24, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Haraganes (Súper)', 'Limpieza', 'unidades', 12, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Paños amarillos', 'Limpieza', 'unidades', 24, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Coletos', 'Limpieza', 'unidades', 24, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Papel sanitario (rollos)', 'Higiene', 'rollos', 24, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Bolsas blancas para papelera', 'Limpieza', 'unidades', 1000, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Bolsas negras grandes 40x100 (paq.)', 'Limpieza', 'paquetes', 5, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Carpetas amarillas oficio', 'Oficina', 'unidades', 1000, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Carpetas amarillas carta', 'Oficina', 'unidades', 1000, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Carpetas marrones', 'Oficina', 'unidades', 1000, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Bolígrafos azules', 'Oficina', 'unidades', 60, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Bolígrafos negros', 'Oficina', 'unidades', 60, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Marcadores de pizarra negros', 'Oficina', 'unidades', 48, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Marcadores de pizarra rojos', 'Oficina', 'unidades', 24, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Marcadores de pizarra azules', 'Oficina', 'unidades', 24, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Marcadores de pizarra verdes', 'Oficina', 'unidades', 24, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Ganchos para carpetas', 'Oficina', 'unidades', 500, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Engrapadoras', 'Oficina', 'unidades', 2, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Cajas de grapas', 'Oficina', 'cajas', 4, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Cintas de embalaje', 'Oficina', 'unidades', 18, { ente: 'CORPOELEC', state: true, nota: 's/n' }),
+  item('Resmas de papel carta', 'Oficina', 'resmas', 10, { ente: 'CORPOELEC', state: true, nota: 's/n (caja 5000 hojas)' }),
+  item('Sillas de colores', 'Mobiliario', 'unidades', 40, { ente: 'CORPOELEC', state: true, nota: 's/n (15 verdes, 15 azules, 10 marrones)' }),
+
+  // === Concejo Municipal (vía Marcos) ===
+  item('Cloro Kris', 'Limpieza', 'unidades', 12, { ente: 'Concejo Municipal', state: true, nota: 'vía Marcos' }),
+  item('Desinfectante Kris (lavanda/floral)', 'Limpieza', 'unidades', 12, { ente: 'Concejo Municipal', state: true, nota: '6 lavanda / 6 floral' }),
+  item('Cepillos', 'Limpieza', 'unidades', 6, { ente: 'Concejo Municipal', state: true, nota: 'vía Marcos' }),
+  item('Palos de escoba (Concejo)', 'Limpieza', 'unidades', 6, { ente: 'Concejo Municipal', state: true, nota: 'vía Marcos' }),
+  item('Coletos (Concejo)', 'Limpieza', 'unidades', 6, { ente: 'Concejo Municipal', state: true, nota: 'vía Marcos' }),
+  item('Bolsas negras (Concejo)', 'Limpieza', 'unidades', 48, { ente: 'Concejo Municipal', state: true, nota: 'vía Marcos' }),
+
+  // === Comedor — Funsasen / Venezuela Productiva ===
+  item('Mesas de comedor', 'Mobiliario', 'unidades', 11, { ente: 'Venezuela Productiva', state: true, nota: 'Comedor - Funsasen' }),
+  item('Bancos de comedor', 'Mobiliario', 'unidades', 19, { ente: 'Venezuela Productiva', state: true, nota: 'Comedor - Funsasen' }),
+  item('Ventiladores de pared', 'Electrodomésticos', 'unidades', 5, { ente: 'Funsasen', state: true, nota: 'Comedor' }),
+  item('Televisor (comedor)', 'Electrodomésticos', 'unidades', 1, { ente: 'Funsasen', state: true, nota: 'Comedor' }),
+  item('Filtro de agua (comedor)', 'Electrodomésticos', 'unidades', 1, { ente: 'Funsasen', state: true, nota: 'Comedor' }),
+  item('Carrito de transporte de bandejas (acero, 15 bandejas)', 'Mobiliario', 'unidades', 1, { ente: 'Funsasen', state: true, nota: 'Comedor' }),
+  item('Reloj de pared', 'Mobiliario', 'unidades', 1, { ente: 'Funsasen', state: true, nota: 'Comedor' }),
+  item('Lámparas de iluminación', 'Iluminación', 'unidades', 12, { ente: 'Funsasen', state: true, nota: 'Comedor - operativas' }),
 ];
 
-// ---- Requerimientos ----
-export const mockRequirements = [
-  { id: 'r1', orgId: 'arocha-1', item: 'Botellones de agua potable 5L', qty: 50, cost: 100, urgency: 'Crítico', parish: 'Petare', status: 'Pendiente', date: '1 jul. 2026', createdBy: 'sistema' },
-  { id: 'r2', orgId: 'arocha-1', item: 'Nebulizadores', qty: 3, cost: 75, urgency: 'Crítico', parish: 'Leoncio Martínez', status: 'En camino', date: '1 jul. 2026', createdBy: 'sistema' },
-  { id: 'r3', orgId: 'arocha-1', item: 'Pañales (paquete)', qty: 34, cost: 204, urgency: 'Alto', parish: 'Petare', status: 'Pendiente', date: '1 jul. 2026', createdBy: 'sistema' },
-];
+// ---- Requerimientos (limpio) ----
+export const mockRequirements = [];
 
 // ---- Recetas de contingencia (gramos POR PERSONA) ----
 export const RECIPES = [
-  { id: 'rec1', name: 'Arepa con atún o sardina', ingredients: [
-    { name: 'Harina PAN 1kg', grams: 80 }, { name: 'Atún en lata', grams: 50 }, { name: 'Sal', grams: 2 } ] },
-  { id: 'rec2', name: 'Arroz con lentejas o caraotas', ingredients: [
-    { name: 'Arroz 1kg', grams: 80 }, { name: 'Lentejas', grams: 60 }, { name: 'Aceite vegetal', grams: 5 }, { name: 'Sal', grams: 2 } ] },
-  { id: 'rec3', name: 'Pasta con salsa de tomate y atún', ingredients: [
-    { name: 'Pasta 1kg', grams: 80 }, { name: 'Salsa de tomate', grams: 40 }, { name: 'Atún en lata', grams: 50 }, { name: 'Sal', grams: 2 } ] },
-  { id: 'rec4', name: 'Sopa de pollo de contingencia', ingredients: [
-    { name: 'Pollo', grams: 80 }, { name: 'Legumbres/Verduras', grams: 150 }, { name: 'Sal', grams: 3 } ] },
-  { id: 'rec5', name: 'Bollitos de maíz con mantequilla', ingredients: [
-    { name: 'Harina PAN 1kg', grams: 80 }, { name: 'Mantequilla', grams: 15 }, { name: 'Sal', grams: 2 } ] },
+  { id: 'rec1', name: 'Arepa (Harina Juana)', ingredients: [
+    { name: 'Harina Juana (paquete 1kg)', grams: 80 }, { name: 'Sal', grams: 2 } ] },
+  { id: 'rec2', name: 'Arroz blanco', ingredients: [
+    { name: 'Arroz (paquete 1kg)', grams: 80 }, { name: 'Sal', grams: 2 } ] },
 ];
 
 // ---- Tasas de consumo de aseo ----
 export const HYGIENE_RATES = [
-  { item: 'Bolsas de basura negras (paq. x10)', per: 'people', people: 15, qtyPerWeek: 1, rule: '1 paquete / 15 personas / semana' },
-  { item: 'Cloro concentrado 1L', per: 'people', people: 8, qtyPerWeek: 1, rule: '1 litro / 8 personas / semana' },
-  { item: 'Jabón líquido 1L', per: 'people', people: 12, qtyPerWeek: 1, rule: '1 litro / 12 personas / semana' },
-  { item: 'Pañales (paquete)', per: 'toddler', qtyPerWeek: 1, rule: '1 paquete / semana por niño ≤ 3 años' },
-  { item: 'Toallas sanitarias (paq.)', per: 'women', qtyPerWeek: 0.25, rule: '1 paquete / mes por mujer 12-50 años' },
+  { item: 'Bolsas negras grandes 40x100 (paq.)', per: 'people', people: 15, qtyPerWeek: 1, rule: '1 paquete / 15 personas / semana' },
+  { item: 'Cloro Kris', per: 'people', people: 8, qtyPerWeek: 1, rule: '1 unidad / 8 personas / semana' },
+  { item: 'Papel higiénico (rollos)', per: 'people', people: 4, qtyPerWeek: 1, rule: '1 rollo / 4 personas / semana' },
 ];
 
-// ---- Planificador ----
-export const mockPlanner = {
-  'Lunes|Almuerzo': { recipeId: 'rec2' },
-  'Martes|Desayuno': { recipeId: 'rec1' },
-};
+// ---- Planificador (limpio) ----
+export const mockPlanner = {};
 
-// ---- Actividades recreativas (con asistencia infantil) ----
-export const mockActivities = [
-  { id: 'a1', orgId: 'arocha-1', title: 'Taller de dibujo', day: 'Lunes', time: '10:00 a. m.', kind: 'Infantil', materials: [{ name: 'Hojas blancas (resma)', qty: 1 }, { name: 'Colores (caja x12)', qty: 3 }], attendance: {} },
-  { id: 'a2', orgId: 'arocha-1', title: 'Juegos deportivos', day: 'Miércoles', time: '04:00 p. m.', kind: 'Infantil', materials: [], attendance: {} },
-  { id: 'a3', orgId: 'arocha-1', title: 'Círculo de apoyo para adultos', day: 'Jueves', time: '05:00 p. m.', kind: 'Adultos', materials: [], attendance: {} },
-  { id: 'a4', orgId: 'arocha-1', title: 'Cine foro infantil', day: 'Viernes', time: '05:00 p. m.', kind: 'Infantil', materials: [], attendance: {} },
-];
+// ---- Actividades recreativas (limpio) ----
+export const mockActivities = [];
 
-// ---- Habitabilidad del colegio ----
+// ---- Habitabilidad del colegio (config base; baños se agregan a mano) ----
 export const mockHabitability = {
   waterTankPct: 60,
   nextCistern: '',
-  gasFull: 2,
-  gasEmpty: 3,
+  gasFull: 0,
+  gasEmpty: 0,
   gasDaysPerTank: 5,
-  bathrooms: [
-    { id: 'b1', name: 'Baño 1 (planta baja)', status: 'Operativo', note: '' },
-    { id: 'b2', name: 'Baño 2 (planta alta)', status: 'Operativo', note: '' },
-    { id: 'd1', name: 'Ducha 1', status: 'Operativo', note: '' },
-    { id: 'd2', name: 'Ducha 2', status: 'Dañado', note: 'Fuga de agua' },
-  ],
+  bathrooms: [],
 };
 
-// ---- Activos / prestamos ----
-export const mockAssets = [
-  { id: 'as1', orgId: 'arocha-1', name: 'Nebulizador 1', status: 'Disponible', borrowedBy: null, borrowedAt: null },
-  { id: 'as2', orgId: 'arocha-1', name: 'Licuadora de Cocina', status: 'Disponible', borrowedBy: null, borrowedAt: null },
-  { id: 'as3', orgId: 'arocha-1', name: 'Balón de Fútbol', status: 'Disponible', borrowedBy: null, borrowedAt: null },
-  { id: 'as4', orgId: 'arocha-1', name: 'Caja de Herramientas', status: 'Disponible', borrowedBy: null, borrowedAt: null },
-];
+// ---- Activos / préstamos (limpio) ----
+export const mockAssets = [];

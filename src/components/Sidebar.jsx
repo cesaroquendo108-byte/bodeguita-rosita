@@ -6,6 +6,7 @@ export const NAV_ITEMS = [
   { id: 'wallet', label: 'Billetera', ico: '💰' },
   { id: 'requirements', label: 'Requerim.', ico: '📋' },
   { id: 'inventory', label: 'Inventario', ico: '📦' },
+  { id: 'fiscalizacion', label: 'Fiscalización', ico: '🏛️' },
   { id: 'planner', label: 'Alimentos', ico: '🍽️' },
   { id: 'habitability', label: 'Colegio', ico: '🏫' },
   { id: 'logbook', label: 'Novedades', ico: '📓' },

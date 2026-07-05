@@ -5,7 +5,7 @@ import { LocalNotifications } from '@capacitor/local-notifications';
 import {
   ORG, mockTransactions, mockInventory, mockRequirements, mockPlanner,
   mockPeople, mockActivities, mockHabitability, mockAssets,
-  RECIPES, HYGIENE_RATES, DAYS, MEALS, DEFAULT_ADMINS,
+  RECIPES, HYGIENE_RATES, DAYS, MEALS, DEFAULT_ADMINS, nextBarcode,
 } from '../data/mockData';
 import pb, {
   pbUser, loginPassword, registerUser, loginGoogle as pbLoginGoogle, logoutPB,
@@ -38,7 +38,88 @@ const norm = (s) => String(s || '').toLowerCase()
  * - Un fallo por tamano (blob > 5MB) o red se reporta como 'error'/'pending' en vez
  *   de tragarse en silencio.
  */
-function useDatasetSync(connected, online, name, value, hydrated, lastRemote, timers, reportSync) {
+function mergeDatasets(localVal, lastRemoteVal, serverVal) {
+  if (localVal === undefined || localVal === null) return serverVal;
+  if (serverVal === undefined || serverVal === null) return localVal;
+
+  // Arreglos: Fusion granular por id
+  if (Array.isArray(localVal) && Array.isArray(serverVal)) {
+    const lastRemoteArr = Array.isArray(lastRemoteVal) ? lastRemoteVal : [];
+    const localMap = new Map(localVal.map(item => [item && item.id, item]));
+    const remoteMap = new Map(lastRemoteArr.map(item => [item && item.id, item]));
+
+    const additions = [];
+    const updates = new Map();
+    const deletions = new Set();
+
+    for (const item of localVal) {
+      if (!item || !item.id) continue;
+      const oldItem = remoteMap.get(item.id);
+      if (!oldItem) {
+        additions.push(item);
+      } else if (JSON.stringify(item) !== JSON.stringify(oldItem)) {
+        updates.set(item.id, item);
+      }
+    }
+
+    for (const oldItem of lastRemoteArr) {
+      if (oldItem && oldItem.id && !localMap.has(oldItem.id)) {
+        deletions.add(oldItem.id);
+      }
+    }
+
+    const merged = [];
+    for (const serverItem of serverVal) {
+      if (!serverItem || !serverItem.id) {
+        merged.push(serverItem);
+        continue;
+      }
+      if (deletions.has(serverItem.id)) {
+        continue; // Borrado localmente
+      }
+      if (updates.has(serverItem.id)) {
+        merged.push({ ...serverItem, ...updates.get(serverItem.id) }); // Fusionar
+      } else {
+        merged.push(serverItem); // Mantener del servidor
+      }
+    }
+
+    for (const item of additions) {
+      merged.push(item);
+    }
+    return merged;
+  }
+
+  // Objetos: Fusion granular por clave
+  if (typeof localVal === 'object' && typeof serverVal === 'object') {
+    const lastRemoteObj = (lastRemoteVal && typeof lastRemoteVal === 'object') ? lastRemoteVal : {};
+    const merged = { ...serverVal };
+
+    for (const key of Object.keys(localVal)) {
+      const localValAtKey = localVal[key];
+      const remoteValAtKey = lastRemoteObj[key];
+      if (JSON.stringify(localValAtKey) !== JSON.stringify(remoteValAtKey)) {
+        if (localValAtKey && typeof localValAtKey === 'object' && serverVal[key] && typeof serverVal[key] === 'object') {
+          merged[key] = mergeDatasets(localValAtKey, remoteValAtKey, serverVal[key]);
+        } else {
+          merged[key] = localValAtKey;
+        }
+      }
+    }
+
+    for (const key of Object.keys(lastRemoteObj)) {
+      if (!(key in localVal)) {
+        delete merged[key];
+      }
+    }
+
+    return merged;
+  }
+
+  return localVal;
+}
+
+function useDatasetSync(connected, online, name, value, hydrated, lastRemote, timers, reportSync, setter) {
   useEffect(() => {
     if (!connected || !hydrated.current[name]) return undefined;
     const json = JSON.stringify(value);
@@ -48,38 +129,45 @@ function useDatasetSync(connected, online, name, value, hydrated, lastRemote, ti
     timers.current[name] = setTimeout(async () => {
       reportSync(name, 'syncing');
       try {
-        await saveDataset(ORG.id, name, value);
-        lastRemote.current[name] = json;
+        const serverVal = await loadDataset(ORG.id, name);
+        const lastRemoteVal = lastRemote.current[name] ? JSON.parse(lastRemote.current[name]) : null;
+        const merged = mergeDatasets(value, lastRemoteVal, serverVal);
+        
+        await saveDataset(ORG.id, name, merged);
+        const mergedJson = JSON.stringify(merged);
+        lastRemote.current[name] = mergedJson;
+        if (JSON.stringify(value) !== mergedJson && setter) {
+          setter(merged);
+        }
         reportSync(name, 'synced');
       } catch (e) {
-        // no tocamos lastRemote -> se reintenta al proximo cambio o al volver la conexion
         reportSync(name, navigator.onLine ? 'error' : 'pending', e);
       }
     }, 800);
     return () => clearTimeout(timers.current[name]);
-  }, [connected, online, name, value, hydrated, lastRemote, timers, reportSync]);
+  }, [connected, online, name, value, hydrated, lastRemote, timers, reportSync, setter]);
 }
 
 export function ArochaProvider({ children }) {
   // ---- Datos (cache local SIEMPRE; PocketBase cuando hay sesion real) ----
-  const [transactions, setTransactions] = useLocalStorage('arocha_wallet', mockTransactions);
-  const [inventory, setInventory] = useLocalStorage('arocha_inventory', mockInventory);
-  const [movements, setMovements] = useLocalStorage('arocha_movements', []);
-  const [requirements, setRequirements] = useLocalStorage('arocha_requirements', mockRequirements);
-  const [planner, setPlanner] = useLocalStorage('arocha_planner', mockPlanner);
-  const [plannerLocked, setPlannerLocked] = useLocalStorage('arocha_planner_locked', false);
-  const [people, setPeople] = useLocalStorage('arocha_people', mockPeople);
-  const [medsLog, setMedsLog] = useLocalStorage('arocha_meds_log', {});
-  const [activities, setActivities] = useLocalStorage('arocha_activities', mockActivities);
-  const [habitability, setHabitability] = useLocalStorage('arocha_habitability', mockHabitability);
-  const [logbook, setLogbook] = useLocalStorage('arocha_logbook', []);
-  const [shifts, setShifts] = useLocalStorage('arocha_shifts', []);
-  const [assets, setAssets] = useLocalStorage('arocha_assets', mockAssets);
-  const [exitPasses, setExitPasses] = useLocalStorage('arocha_exit_passes', []);
-  const [kits, setKits] = useLocalStorage('arocha_kits', []);
-  const [recipes, setRecipes] = useLocalStorage('arocha_recipes', RECIPES);
-  const [demoUser, setDemoUser] = useLocalStorage('arocha_demo_user', null);
-  const [manualRate, setManualRate] = useLocalStorage('arocha_manual_rate', null);
+  const [transactions, setTransactions] = useLocalStorage('arocha2_wallet', mockTransactions);
+  const [inventory, setInventory] = useLocalStorage('arocha2_inventory', mockInventory);
+  const [movements, setMovements] = useLocalStorage('arocha2_movements', []);
+  const [requirements, setRequirements] = useLocalStorage('arocha2_requirements', mockRequirements);
+  const [planner, setPlanner] = useLocalStorage('arocha2_planner', mockPlanner);
+  const [plannerLocked, setPlannerLocked] = useLocalStorage('arocha2_planner_locked', false);
+  const [people, setPeople] = useLocalStorage('arocha2_people', mockPeople);
+  const [medsLog, setMedsLog] = useLocalStorage('arocha2_meds_log', {});
+  const [activities, setActivities] = useLocalStorage('arocha2_activities', mockActivities);
+  const [habitability, setHabitability] = useLocalStorage('arocha2_habitability', mockHabitability);
+  const [logbook, setLogbook] = useLocalStorage('arocha2_logbook', []);
+  const [shifts, setShifts] = useLocalStorage('arocha2_shifts', []);
+  const [assets, setAssets] = useLocalStorage('arocha2_assets', mockAssets);
+  const [exitPasses, setExitPasses] = useLocalStorage('arocha2_exit_passes', []);
+  const [kits, setKits] = useLocalStorage('arocha2_kits', []);
+  const [recipes, setRecipes] = useLocalStorage('arocha2_recipes', RECIPES);
+  const [demoUser, setDemoUser] = useLocalStorage('arocha2_demo_user', null);
+  const [manualRate, setManualRate] = useLocalStorage('arocha2_manual_rate', null);
 
   // ---- Auth (PocketBase con fallback demo) ----
   const [pbAuth, setPbAuth] = useState(() => pbUser());
@@ -320,22 +408,22 @@ export function ArochaProvider({ children }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pbAuth?.id]);
 
-  useDatasetSync(connected, online, 'wallet', transactions, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'inventory', inventory, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'movements', movements, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'requirements', requirements, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'planner', planner, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'plannerLocked', plannerLocked, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'people', people, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'medsLog', medsLog, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'activities', activities, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'habitability', habitability, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'logbook', logbook, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'shifts', shifts, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'assets', assets, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'exitPasses', exitPasses, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'kits', kits, hydrated, lastRemote, timers, reportSync);
-  useDatasetSync(connected, online, 'recipes', recipes, hydrated, lastRemote, timers, reportSync);
+  useDatasetSync(connected, online, 'wallet', transactions, hydrated, lastRemote, timers, reportSync, setTransactions);
+  useDatasetSync(connected, online, 'inventory', inventory, hydrated, lastRemote, timers, reportSync, setInventory);
+  useDatasetSync(connected, online, 'movements', movements, hydrated, lastRemote, timers, reportSync, setMovements);
+  useDatasetSync(connected, online, 'requirements', requirements, hydrated, lastRemote, timers, reportSync, setRequirements);
+  useDatasetSync(connected, online, 'planner', planner, hydrated, lastRemote, timers, reportSync, setPlanner);
+  useDatasetSync(connected, online, 'plannerLocked', plannerLocked, hydrated, lastRemote, timers, reportSync, setPlannerLocked);
+  useDatasetSync(connected, online, 'people', people, hydrated, lastRemote, timers, reportSync, setPeople);
+  useDatasetSync(connected, online, 'medsLog', medsLog, hydrated, lastRemote, timers, reportSync, setMedsLog);
+  useDatasetSync(connected, online, 'activities', activities, hydrated, lastRemote, timers, reportSync, setActivities);
+  useDatasetSync(connected, online, 'habitability', habitability, hydrated, lastRemote, timers, reportSync, setHabitability);
+  useDatasetSync(connected, online, 'logbook', logbook, hydrated, lastRemote, timers, reportSync, setLogbook);
+  useDatasetSync(connected, online, 'shifts', shifts, hydrated, lastRemote, timers, reportSync, setShifts);
+  useDatasetSync(connected, online, 'assets', assets, hydrated, lastRemote, timers, reportSync, setAssets);
+  useDatasetSync(connected, online, 'exitPasses', exitPasses, hydrated, lastRemote, timers, reportSync, setExitPasses);
+  useDatasetSync(connected, online, 'kits', kits, hydrated, lastRemote, timers, reportSync, setKits);
+  useDatasetSync(connected, online, 'recipes', recipes, hydrated, lastRemote, timers, reportSync, setRecipes);
 
   // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
@@ -374,7 +462,7 @@ export function ArochaProvider({ children }) {
 
   // ---- Censo ----
   const addPerson = useCallback((p) => {
-    setPeople((prev) => [{ presence: 'Presente', schooling: 'No aplica', ...p, id: `p${Date.now()}`, orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
+    setPeople((prev) => [{ presence: 'Presente', schooling: 'No aplica', email: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', ...p, id: `p${Date.now()}`, orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
   }, [setPeople]);
   const updatePerson = useCallback((id, patch) => {
     setPeople((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -443,7 +531,10 @@ export function ArochaProvider({ children }) {
   // ---- Inventario (edicion directa: solo admin) ----
   const addInventoryItem = useCallback((item) => {
     setInventory((prev) => [{
+      state: 'Miranda', municipality: 'Sucre', parish: 'Petare',
+      ente: 'Otro', isStateAsset: false, notaEntrega: '',
       ...item, id: `i${Date.now()}`, orgId: ORG.id,
+      barcode: item.barcode || nextBarcode(prev),
       stock: Number(item.stock) || 0, goal: Number(item.goal) || 0,
       unitCost: Number(item.unitCost) || 0, gramsPerUnit: Number(item.gramsPerUnit) || 0,
     }, ...prev]);
@@ -480,6 +571,7 @@ export function ArochaProvider({ children }) {
   }, [requirements]);
   const addRequirement = useCallback((req) => {
     setRequirements((prev) => [{
+      state: 'Miranda', municipality: 'Sucre', parish: 'Petare',
       ...req, id: `r${Date.now()}${Math.floor(Math.random() * 1000)}`, orgId: ORG.id,
       qty: Number(req.qty) || 1, cost: Number(req.cost) || 0,
       date: nowLabel().split(',')[0], createdBy: user?.displayName || user?.email || 'sistema',
@@ -559,9 +651,18 @@ export function ArochaProvider({ children }) {
     const low = Number(item.stock) <= 0 || Number(item.stock) < Number(item.goal) * 0.25;
     return { found: true, stock: Number(item.stock), unit: item.unit, low, label: Number(item.stock) <= 0 ? 'Agotado en almacén' : (low ? 'Stock bajo' : 'En stock') };
   }, [inventory]);
-  const requireMedicine = useCallback((medicationName) => {
+  const requireMedicine = useCallback((medicationName, loc = {}) => {
     if (findDuplicateRequirement(medicationName)) return false;
-    addRequirement({ item: medicationName, qty: 10, cost: 0, urgency: 'Crítico', parish: 'Petare', status: 'Pendiente' });
+    addRequirement({
+      item: medicationName,
+      qty: 10,
+      cost: 0,
+      urgency: 'Crítico',
+      state: loc.state || 'Miranda',
+      municipality: loc.municipality || 'Sucre',
+      parish: loc.parish || 'Petare',
+      status: 'Pendiente'
+    });
     return true;
   }, [addRequirement, findDuplicateRequirement]);
 
