@@ -911,43 +911,64 @@ export function ArochaProvider({ children }) {
 
   const inventoryWithPrices = useMemo(() => {
     if (!Array.isArray(inventory)) return [];
-    if (!Array.isArray(refugePrices) || refugePrices.length === 0) return inventory;
 
     return inventory.map((item) => {
-      const itemNameNorm = norm(item.name);
-      let matchedPriceItem = refugePrices.find(p => norm(p.item_name) === itemNameNorm);
+      let updatedItem = { ...item };
 
-      // --- Mapeos especiales para nombres modificados ---
-      if (!matchedPriceItem) {
-        if (itemNameNorm === 'harina de maiz (bulto)') {
-          matchedPriceItem = refugePrices.find(p => norm(p.item_name) === 'harina pan (bulto)') 
-                            || refugePrices.find(p => norm(p.item_name) === 'harina juana (bulto)');
+      // 1. Ajustar meta de medicina dinámicamente según perfil epidemiológico para N personas
+      if (item.category === 'Medicinas') {
+        const N = (demographics && demographics.total > 0) ? demographics.total : 100;
+        const nameLower = item.name.toLowerCase();
+        if (nameLower.includes('captopril')) {
+          updatedItem.goal = Math.ceil(N * 0.15 * 1.5); // Hipertensos (15% población, 1.5 cajas/mes)
+        } else if (nameLower.includes('acetaminofen')) {
+          updatedItem.goal = Math.ceil(N * 0.10 * 1.0); // Fiebre/dolor agudo (10% población, 1 caja/mes)
+        } else if (nameLower.includes('ibuprofeno')) {
+          updatedItem.goal = Math.ceil(N * 0.30 * 0.15 * 1.0); // Niños con fiebre (30% niños, 15% enferman/mes, 1 frasco)
+        } else if (nameLower.includes('omeprazol')) {
+          updatedItem.goal = Math.ceil(N * 0.08 * 1.0); // Gastritis (8% población, 1 caja/mes)
+        } else if (nameLower.includes('ketoprofeno')) {
+          updatedItem.goal = Math.ceil(N * 0.05 * 1.0); // Dolor fuerte (5% población, 1 caja/mes)
+        } else if (nameLower.includes('diclofenac')) {
+          updatedItem.goal = Math.ceil(N * 0.03 * 1.0); // Dolor/inflamación (3% población, 1 caja/mes)
         }
-        else if (itemNameNorm === 'harina juana (paquete 1kg)') {
-          const bultoPrice = refugePrices.find(p => norm(p.item_name) === 'harina juana (bulto)')
-                            || refugePrices.find(p => norm(p.item_name) === 'harina pan (bulto)');
-          if (bultoPrice) {
-            matchedPriceItem = {
-              price_usd: Number((bultoPrice.price_usd / 20).toFixed(2)),
-              matched_on: bultoPrice.matched_on,
-              is_fallback: bultoPrice.is_fallback
-            };
+      }
+
+      // 2. Cruzar precios del scraper
+      if (Array.isArray(refugePrices) && refugePrices.length > 0) {
+        const itemNameNorm = norm(item.name);
+        let matchedPriceItem = refugePrices.find(p => norm(p.item_name) === itemNameNorm);
+
+        // --- Mapeos especiales para nombres modificados ---
+        if (!matchedPriceItem) {
+          if (itemNameNorm === 'harina de maiz (bulto)') {
+            matchedPriceItem = refugePrices.find(p => norm(p.item_name) === 'harina pan (bulto)') 
+                              || refugePrices.find(p => norm(p.item_name) === 'harina juana (bulto)');
+          }
+          else if (itemNameNorm === 'harina juana (paquete 1kg)') {
+            const bultoPrice = refugePrices.find(p => norm(p.item_name) === 'harina juana (bulto)')
+                              || refugePrices.find(p => norm(p.item_name) === 'harina pan (bulto)');
+            if (bultoPrice) {
+              matchedPriceItem = {
+                price_usd: Number((bultoPrice.price_usd / 20).toFixed(2)),
+                matched_on: bultoPrice.matched_on,
+                is_fallback: bultoPrice.is_fallback
+              };
+            }
           }
         }
+
+        if (matchedPriceItem) {
+          updatedItem.price_usd = matchedPriceItem.price_usd;
+          updatedItem.unitCost = matchedPriceItem.price_usd;
+          updatedItem.price_source = matchedPriceItem.matched_on;
+          updatedItem.is_fallback_price = matchedPriceItem.is_fallback;
+        }
       }
 
-      if (matchedPriceItem) {
-        return {
-          ...item,
-          price_usd: matchedPriceItem.price_usd,
-          unitCost: matchedPriceItem.price_usd,
-          price_source: matchedPriceItem.matched_on,
-          is_fallback_price: matchedPriceItem.is_fallback
-        };
-      }
-      return item;
+      return updatedItem;
     });
-  }, [inventory, refugePrices]);
+  }, [inventory, refugePrices, demographics?.total]);
 
   const treasury = useMemo(() => {
     const consumableCategories = [
@@ -961,12 +982,13 @@ export function ArochaProvider({ children }) {
         if (i.isStateAsset) return false;
         if (!consumableCategories.includes(i.category)) return false;
         
-        // Excluir artículos durables específicos de compras recurrentes
+        // Excluir artículos durables específicos de compras recurrentes (incluyendo coletos)
         const nameLower = i.name.toLowerCase();
         if (
           nameLower.includes('lampara') ||
           nameLower.includes('tobo') ||
           nameLower.includes('escoba') ||
+          nameLower.includes('coleto') ||
           nameLower.includes('contenedor') ||
           nameLower.includes('pipote') ||
           i.category === 'Iluminación' ||
