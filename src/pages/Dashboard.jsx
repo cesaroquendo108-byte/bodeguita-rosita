@@ -86,7 +86,7 @@ export default function Dashboard() {
                 : 'déficit de insumos cubierto ✓'}
             </span>
             <span style={{ fontSize: '0.72rem', color: 'var(--text-3)' }}>
-              Costo Per Cápita: ${treasury.budgetPerCapita.toFixed(2)} / mes
+              Costo Per Cápita: ${treasury.budgetPerCapita.toFixed(2)} / mes · ${treasury.budgetPerCapitaAnnual.toFixed(2)} / año
             </span>
           </div>
         </div>

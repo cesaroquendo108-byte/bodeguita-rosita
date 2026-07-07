@@ -1010,12 +1010,13 @@ export function ArochaProvider({ children }) {
 
     const N = (demographics && demographics.total > 0) ? demographics.total : 100;
     const budgetPerCapita = monthlyCost / N;
+    const budgetPerCapitaAnnual = budgetPerCapita * 12;
 
     const rate = rates?.rate || 0;
     const totalUsdEquivalent = wallet.usd + (rate > 0 ? wallet.bs / rate : 0);
     const donationGap = Math.max(0, deficitCost - Math.max(0, totalUsdEquivalent));
     
-    return { inventoryValue, deficitCost, donationGap, totalUsdEquivalent, monthlyCost, budgetPerCapita };
+    return { inventoryValue, deficitCost, donationGap, totalUsdEquivalent, monthlyCost, budgetPerCapita, budgetPerCapitaAnnual };
   }, [inventoryWithPrices, wallet, rates, demographics]);
 
   const addTransaction = useCallback((tx) => {
