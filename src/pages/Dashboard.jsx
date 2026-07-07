@@ -102,6 +102,16 @@ export default function Dashboard() {
           <div className="lbl">Planificación Semanal</div>
           <div className="extra">{stats.activities} actividad(es) recreativa(s)</div>
         </div>
+        <div className="stat-card" onClick={() => navigate('psicologia')} style={{ cursor: 'pointer' }}>
+          <span className="ico">🧠</span>
+          <div className="num" style={{ color: stats.psyActiveCrisis > 0 ? 'var(--critical)' : 'var(--accent)' }}>
+            {stats.psyResolutionRate.toFixed(0)}%
+          </div>
+          <div className="lbl">Resolución de Apoyo Emocional</div>
+          <div className="extra">
+            🚨 {stats.psyActiveCrisis} crisis activas · {stats.psyAcutePct.toFixed(0)}% incidencia aguda
+          </div>
+        </div>
       </div>
 
       {expiringItems.length > 0 && (

@@ -1687,23 +1687,41 @@ export function ArochaProvider({ children }) {
   }, [demographics, inventoryWithPrices, wallet, treasury, planner, plannerLocked, rates, medicineStatusFor, habitability, gasDaysLeft]);
 
   // ---- Stats ----
-  const stats = useMemo(() => ({
-    walletUsd: wallet.usd,
-    walletBs: wallet.bs,
-    people: demographics.total,
-    present: demographics.presentCount,
-    medicalAlerts: demographics.medicalAlerts.length,
-    criticalPending: requirements.filter((r) => r.urgency === 'Crítico' && r.status !== 'Adquirido').length,
-    stockItems: inventoryWithPrices.reduce((s, i) => s + Number(i.stock || 0), 0),
-    lowStock: inventoryWithPrices.filter((i) => Number(i.stock) < Number(i.goal) * 0.25).length,
-    plannedMeals: Object.keys(planner).length,
-    totalSlots: DAYS.length * MEALS.length,
-    activities: activities.length,
-    donationGap: treasury.donationGap,
-    expiring: expiringItems.length,
-    overduePasses: overduePasses.length,
-    gasDaysLeft,
-  }), [wallet, demographics, requirements, inventoryWithPrices, planner, activities, treasury, expiringItems, overduePasses, gasDaysLeft]);
+  const stats = useMemo(() => {
+    const totalPsy = (psyRequests || []).length;
+    const psyPending = (psyRequests || []).filter(r => r.status === 'Pendiente' || r.status === 'En proceso').length;
+    const psyCompleted = (psyRequests || []).filter(r => r.status === 'Atendido').length;
+    const psyResolutionRate = totalPsy > 0 ? (psyCompleted / totalPsy) * 100 : 100;
+    
+    // Casos con urgencia = "Crisis Aguda" y no completados (es decir, crisis activas hoy)
+    const psyActiveCrisis = (psyRequests || []).filter(r => r.urgency === 'Crisis Aguda' && r.status !== 'Atendido').length;
+    
+    // Casos con urgencia = "Crisis Aguda" en total / total general (Incidencia Aguda)
+    const totalAcute = (psyRequests || []).filter(r => r.urgency === 'Crisis Aguda').length;
+    const psyAcutePct = totalPsy > 0 ? (totalAcute / totalPsy) * 100 : 0;
+
+    return {
+      walletUsd: wallet.usd,
+      walletBs: wallet.bs,
+      people: demographics.total,
+      present: demographics.presentCount,
+      medicalAlerts: demographics.medicalAlerts.length,
+      criticalPending: requirements.filter((r) => r.urgency === 'Crítico' && r.status !== 'Adquirido').length,
+      stockItems: inventoryWithPrices.reduce((s, i) => s + Number(i.stock || 0), 0),
+      lowStock: inventoryWithPrices.filter((i) => Number(i.stock) < Number(i.goal) * 0.25).length,
+      plannedMeals: Object.keys(planner).length,
+      totalSlots: DAYS.length * MEALS.length,
+      activities: activities.length,
+      donationGap: treasury.donationGap,
+      expiring: expiringItems.length,
+      overduePasses: overduePasses.length,
+      gasDaysLeft,
+      psyPending,
+      psyResolutionRate,
+      psyActiveCrisis,
+      psyAcutePct
+    };
+  }, [wallet, demographics, requirements, inventoryWithPrices, planner, activities, treasury, expiringItems, overduePasses, gasDaysLeft, psyRequests]);
 
   const value = {
     org: ORG,
