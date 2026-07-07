@@ -957,7 +957,25 @@ export function ArochaProvider({ children }) {
     ];
     const inventoryValue = inventoryWithPrices.reduce((s, i) => s + Number(i.stock || 0) * Number(i.unitCost || 0), 0);
     const deficitCost = inventoryWithPrices
-      .filter((i) => !i.isStateAsset && consumableCategories.includes(i.category))
+      .filter((i) => {
+        if (i.isStateAsset) return false;
+        if (!consumableCategories.includes(i.category)) return false;
+        
+        // Excluir artículos durables específicos de compras recurrentes
+        const nameLower = i.name.toLowerCase();
+        if (
+          nameLower.includes('lampara') ||
+          nameLower.includes('tobo') ||
+          nameLower.includes('escoba') ||
+          nameLower.includes('contenedor') ||
+          nameLower.includes('pipote') ||
+          i.category === 'Iluminación' ||
+          i.category === 'Contenedores y Desechos'
+        ) {
+          return false;
+        }
+        return true;
+      })
       .reduce((s, i) => s + Math.max(0, Number(i.goal || 0) - Number(i.stock || 0)) * Number(i.unitCost || 0), 0);
     const rate = rates?.rate || 0;
     const totalUsdEquivalent = wallet.usd + (rate > 0 ? wallet.bs / rate : 0);
