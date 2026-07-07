@@ -55,7 +55,7 @@ export default function Recetas() {
     return c ? (Number(c.correctionFactor) || 1) : 1;
   };
 
-  // Costo por porción recursivo (resuelve sub-recetas)
+  // Costo por porción recursivo (resuelve sub-recetas); respaldo al total precalculado
   const costPerPortion = (r, seen = new Set()) => {
     if (!r || seen.has(r.id)) return 0;
     seen.add(r.id);
@@ -65,20 +65,25 @@ export default function Recetas() {
         const sub = recById.get(ing.subRecipeId);
         const subCpp = costPerPortion(sub, seen);
         const grams = Number(ing.netRawGrams) || 0;
-        const subYield = sub.totals?.yieldGrams || (sub.totals?.costTotal && subCpp ? null : 1000);
-        total += subCpp * (subYield ? grams / subYield : 1);
+        const subYield = sub.totals?.yieldGrams || 1000;
+        total += subCpp * (grams / subYield);
       } else {
         total += Number(ing.cost) || 0;
       }
     }
-    return total / Math.max(1, r.portions || 1);
+    const cpp = total / Math.max(1, r.portions || 1);
+    return cpp > 0 ? cpp : (Number(r.totals?.costPerPortion) || 0);
   };
 
   const categories = useMemo(() => ['Todas', ...Array.from(new Set(recetario.map((r) => r.category).filter(Boolean)))], [recetario]);
   const filtered = useMemo(() => recetario.filter((r) =>
     (catFilter === 'Todas' || r.category === catFilter) &&
     (vizFilter === 'Todas' || r.viability?.level === vizFilter)
-  ).sort((a, b) => (b.viability?.score || 0) - (a.viability?.score || 0)), [recetario, catFilter, vizFilter]);
+  ).sort((a, b) => {
+    const ca = costPerPortion(a), cb = costPerPortion(b);
+    if ((ca > 0) !== (cb > 0)) return cb > 0 ? 1 : -1;             // recetas con costo primero
+    return (b.viability?.score || 0) - (a.viability?.score || 0);
+  }), [recetario, catFilter, vizFilter]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Requisa del plato seleccionado escalada por comensales (con factor de corrección)
   const requisa = useMemo(() => {
@@ -116,17 +121,19 @@ export default function Recetas() {
       {recetario.length === 0 && <div className="panel no-print"><p className="empty-state">No hay recetas cargadas todavía. (Se inyectan desde el recetario en Excel.)</p></div>}
 
       <div className="panel no-print" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))', gap: 12 }}>
-        {filtered.map((r) => (
-          <button key={r.id} onClick={() => setSel(r)} className="recipe-card" style={{ textAlign: 'left', background: sel?.id === r.id ? 'var(--accent-light)' : 'var(--card-2)', border: `1px solid ${sel?.id === r.id ? 'var(--accent)' : 'var(--border-strong)'}`, borderRadius: 12, padding: 14, cursor: 'pointer' }}>
+        {filtered.map((r) => { const cpp = costPerPortion(r); const noCost = !(cpp > 0); return (
+          <button key={r.id} onClick={() => setSel(r)} className="recipe-card" style={{ textAlign: 'left', background: sel?.id === r.id ? 'var(--accent-light)' : 'var(--card-2)', border: `1px solid ${sel?.id === r.id ? 'var(--accent)' : 'var(--border-strong)'}`, borderRadius: 12, padding: 14, cursor: 'pointer', opacity: noCost ? 0.7 : 1 }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 }}>
               <b style={{ fontSize: '0.92rem' }}>{r.name}</b>
-              <span className="badge" style={{ background: vizColor(r.viability?.level), color: '#fff', flexShrink: 0 }}>{r.viability?.level}</span>
+              <span className="badge" style={{ background: noCost ? 'var(--text-3)' : vizColor(r.viability?.level), color: '#fff', flexShrink: 0 }}>{noCost ? 'Sin costo' : r.viability?.level}</span>
             </div>
             <div style={{ fontSize: '0.75rem', color: 'var(--text-3)', marginTop: 4 }}>{r.category} · {r.code} · {r.portions} porc.</div>
-            <div style={{ marginTop: 8, fontWeight: 800, color: 'var(--accent)', fontSize: '1.2rem' }}>{usd(costPerPortion(r))}<span style={{ fontSize: '0.7rem', color: 'var(--text-3)', fontWeight: 400 }}> /porción</span></div>
+            {noCost
+              ? <div style={{ marginTop: 8, fontSize: '0.8rem', color: 'var(--text-3)' }}>Receta incompleta en el Excel</div>
+              : <div style={{ marginTop: 8, fontWeight: 800, color: 'var(--accent)', fontSize: '1.2rem' }}>{usd(cpp)}<span style={{ fontSize: '0.7rem', color: 'var(--text-3)', fontWeight: 400 }}> /porción</span></div>}
             {r.totals?.kcalTotal ? <div style={{ fontSize: '0.72rem', color: 'var(--text-3)' }}>{fmt(r.totals.kcalTotal / Math.max(1, r.portions))} kcal/porción</div> : null}
           </button>
-        ))}
+        ); })}
       </div>
 
       {sel && requisa && (
