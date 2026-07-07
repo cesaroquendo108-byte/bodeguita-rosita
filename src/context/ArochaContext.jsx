@@ -416,6 +416,7 @@ export function ArochaProvider({ children }) {
   const [manualRate, setManualRate] = useLocalStorage('arocha2_manual_rate', null);
   const [psyRequests, setPsyRequests] = useLocalStorage('arocha2_psy_requests', []);
   const [complaints, setComplaints] = useLocalStorage('arocha2_complaints', mockComplaints);
+  const [refugePrices, setRefugePrices] = useLocalStorage('arocha2_refuge_prices', []);
 
   // Migrar recetas para asegurar que todas las por defecto estén disponibles
   useEffect(() => {
@@ -708,7 +709,7 @@ export function ArochaProvider({ children }) {
     people: setPeople, medsLog: setMedsLog, activities: setActivities,
     habitability: setHabitability, logbook: setLogbook, shifts: setShifts,
     assets: setAssets, exitPasses: setExitPasses, kits: setKits, recipes: setRecipes,
-    psyRequests: setPsyRequests, complaints: setComplaints,
+    psyRequests: setPsyRequests, complaints: setComplaints, refuge_prices: setRefugePrices,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), []);
 
@@ -785,6 +786,7 @@ export function ArochaProvider({ children }) {
   useDatasetSync(connected, online, 'recipes', recipes, hydrated, lastRemote, timers, reportSync, setRecipes);
   useDatasetSync(connected, online, 'psyRequests', psyRequests, hydrated, lastRemote, timers, reportSync, setPsyRequests);
   useDatasetSync(connected, online, 'complaints', complaints, hydrated, lastRemote, timers, reportSync, setComplaints);
+  useDatasetSync(connected, online, 'refuge_prices', refugePrices, hydrated, lastRemote, timers, reportSync, setRefugePrices);
 
   // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
@@ -907,16 +909,61 @@ export function ArochaProvider({ children }) {
     return { usd: usdIn - usdOut, bs: bsIn - bsOut, income: { usd: usdIn, bs: bsIn }, expense: { usd: usdOut, bs: bsOut } };
   }, [transactions]);
 
+  const inventoryWithPrices = useMemo(() => {
+    if (!Array.isArray(inventory)) return [];
+    if (!Array.isArray(refugePrices) || refugePrices.length === 0) return inventory;
+
+    return inventory.map((item) => {
+      const itemNameNorm = norm(item.name);
+      let matchedPriceItem = refugePrices.find(p => norm(p.item_name) === itemNameNorm);
+
+      // --- Mapeos especiales para nombres modificados ---
+      if (!matchedPriceItem) {
+        if (itemNameNorm === 'harina de maiz (bulto)') {
+          matchedPriceItem = refugePrices.find(p => norm(p.item_name) === 'harina pan (bulto)') 
+                            || refugePrices.find(p => norm(p.item_name) === 'harina juana (bulto)');
+        }
+        else if (itemNameNorm === 'harina juana (paquete 1kg)') {
+          const bultoPrice = refugePrices.find(p => norm(p.item_name) === 'harina juana (bulto)')
+                            || refugePrices.find(p => norm(p.item_name) === 'harina pan (bulto)');
+          if (bultoPrice) {
+            matchedPriceItem = {
+              price_usd: Number((bultoPrice.price_usd / 20).toFixed(2)),
+              matched_on: bultoPrice.matched_on,
+              is_fallback: bultoPrice.is_fallback
+            };
+          }
+        }
+      }
+
+      if (matchedPriceItem) {
+        return {
+          ...item,
+          price_usd: matchedPriceItem.price_usd,
+          unitCost: matchedPriceItem.price_usd,
+          price_source: matchedPriceItem.matched_on,
+          is_fallback_price: matchedPriceItem.is_fallback
+        };
+      }
+      return item;
+    });
+  }, [inventory, refugePrices]);
+
   const treasury = useMemo(() => {
-    const inventoryValue = inventory.reduce((s, i) => s + Number(i.stock || 0) * Number(i.unitCost || 0), 0);
-    const deficitCost = inventory
-      .filter((i) => !i.isStateAsset)
+    const consumableCategories = [
+      'Alimentos', 'Proteínas y Lácteos', 'Hortalizas y Verduras', 'Víveres Secos',
+      'Salsas', 'Bebidas', 'Agua', 'Comida preparada', 'Medicinas', 'Insumos médicos',
+      'Higiene', 'Limpieza', 'Químicos y Detergentes', 'Bebés', 'Energía/Gas'
+    ];
+    const inventoryValue = inventoryWithPrices.reduce((s, i) => s + Number(i.stock || 0) * Number(i.unitCost || 0), 0);
+    const deficitCost = inventoryWithPrices
+      .filter((i) => !i.isStateAsset && consumableCategories.includes(i.category))
       .reduce((s, i) => s + Math.max(0, Number(i.goal || 0) - Number(i.stock || 0)) * Number(i.unitCost || 0), 0);
     const rate = rates?.rate || 0;
     const totalUsdEquivalent = wallet.usd + (rate > 0 ? wallet.bs / rate : 0);
     const donationGap = Math.max(0, deficitCost - Math.max(0, totalUsdEquivalent));
     return { inventoryValue, deficitCost, donationGap, totalUsdEquivalent };
-  }, [inventory, wallet, rates]);
+  }, [inventoryWithPrices, wallet, rates]);
 
   const addTransaction = useCallback((tx) => {
     setTransactions((prev) => [
@@ -1584,7 +1631,7 @@ export function ArochaProvider({ children }) {
       `- Comidas planificadas: ${Object.keys(planner).length} / ${DAYS.length * MEALS.length}${plannerLocked ? ' (menú aprobado 🔒)' : ''}.`,
     ].filter((l) => l !== null);
     return lines.join('\n');
-  }, [demographics, inventory, wallet, treasury, planner, plannerLocked, rates, medicineStatusFor, habitability, gasDaysLeft]);
+  }, [demographics, inventoryWithPrices, wallet, treasury, planner, plannerLocked, rates, medicineStatusFor, habitability, gasDaysLeft]);
 
   // ---- Stats ----
   const stats = useMemo(() => ({
@@ -1594,8 +1641,8 @@ export function ArochaProvider({ children }) {
     present: demographics.presentCount,
     medicalAlerts: demographics.medicalAlerts.length,
     criticalPending: requirements.filter((r) => r.urgency === 'Crítico' && r.status !== 'Adquirido').length,
-    stockItems: inventory.reduce((s, i) => s + Number(i.stock || 0), 0),
-    lowStock: inventory.filter((i) => Number(i.stock) < Number(i.goal) * 0.25).length,
+    stockItems: inventoryWithPrices.reduce((s, i) => s + Number(i.stock || 0), 0),
+    lowStock: inventoryWithPrices.filter((i) => Number(i.stock) < Number(i.goal) * 0.25).length,
     plannedMeals: Object.keys(planner).length,
     totalSlots: DAYS.length * MEALS.length,
     activities: activities.length,
@@ -1603,7 +1650,7 @@ export function ArochaProvider({ children }) {
     expiring: expiringItems.length,
     overduePasses: overduePasses.length,
     gasDaysLeft,
-  }), [wallet, demographics, requirements, inventory, planner, activities, treasury, expiringItems, overduePasses, gasDaysLeft]);
+  }), [wallet, demographics, requirements, inventoryWithPrices, planner, activities, treasury, expiringItems, overduePasses, gasDaysLeft]);
 
   const value = {
     org: ORG,
@@ -1615,7 +1662,7 @@ export function ArochaProvider({ children }) {
     view, navigate,
     rates, setManualExchangeRate,
     transactions, wallet, treasury, addTransaction, deleteTransaction,
-    inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem,
+    inventory: inventoryWithPrices, addInventoryItem, updateInventoryItem, deleteInventoryItem,
     movements, applyMovement,
     requirements, addRequirement, updateRequirement, deleteRequirement, findDuplicateRequirement,
     planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, plannerLocked, togglePlannerLock,
