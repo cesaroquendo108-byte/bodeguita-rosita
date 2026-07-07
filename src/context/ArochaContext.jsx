@@ -956,6 +956,16 @@ export function ArochaProvider({ children }) {
               };
             }
           }
+          else if (itemNameNorm === 'arroz (paquete 1kg)') {
+            const bultoPrice = refugePrices.find(p => norm(p.item_name) === 'arroz (bulto)');
+            if (bultoPrice) {
+              matchedPriceItem = {
+                price_usd: Number((bultoPrice.price_usd / 24).toFixed(2)),
+                matched_on: bultoPrice.matched_on,
+                is_fallback: bultoPrice.is_fallback
+              };
+            }
+          }
         }
 
         if (matchedPriceItem) {
