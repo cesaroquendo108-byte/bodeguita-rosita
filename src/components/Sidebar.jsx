@@ -9,6 +9,7 @@ export const NAV_ITEMS = [
   { id: 'deliveries', label: 'Entregas', ico: '🎁' },
   { id: 'fiscalizacion', label: 'Bienes', ico: '🏛️' },
   { id: 'planner', label: 'Alimentos', ico: '🍽️' },
+  { id: 'recetas', label: 'Recetas', ico: '🍲' },
   { id: 'requisitions', label: 'Despachos', ico: '🚚' },
   { id: 'habitability', label: 'Colegio', ico: '🏫' },
   { id: 'logbook', label: 'Novedades', ico: '📓' },

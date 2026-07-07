@@ -8,6 +8,7 @@ import Requirements from './pages/Requirements';
 import Inventory from './pages/Inventory';
 import Fiscalizacion from './pages/Fiscalizacion';
 import Planner from './pages/Planner';
+import Recetas from './pages/Recetas';
 import Activities from './pages/Activities';
 import Habitability from './pages/Habitability';
 import LogBook from './pages/LogBook';
@@ -44,6 +45,7 @@ export default function App() {
             {activeView === 'inventory' && <Inventory />}
             {activeView === 'fiscalizacion' && <Fiscalizacion />}
             {activeView === 'planner' && <Planner />}
+            {activeView === 'recetas' && <Recetas />}
             {activeView === 'activities' && <Activities />}
             {activeView === 'habitability' && <Habitability />}
             {activeView === 'logbook' && <LogBook />}
