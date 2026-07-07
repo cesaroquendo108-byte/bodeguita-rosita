@@ -1,3 +1,5 @@
+import * as XLSX from 'xlsx';
+
 /**
  * Exporta datos tabulares a CSV (compatible Excel) sin librerias.
  * UTF-8 con BOM para que Excel muestre bien tildes y enie.
@@ -40,80 +42,24 @@ export function exportToExcel(data, headers, filename) {
     grouped = data;
   }
 
-  let xml = `<?xml version="1.0" encoding="UTF-8"?>
-<?mso-application progid="Excel.Sheet"?>
-<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:o="urn:schemas-microsoft-com:office:office"
- xmlns:x="urn:schemas-microsoft-com:office:excel"
- xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"
- xmlns:html="http://www.w3.org/TR/REC-html40">
-  <DocumentProperties xmlns="urn:schemas-microsoft-com:office:office">
-    <Author>Arocha</Author>
-    <Created>${new Date().toISOString()}</Created>
-  </DocumentProperties>
-  <Styles>
-    <Style ss:ID="Header">
-      <Font ss:Bold="1" ss:Color="#FFFFFF"/>
-      <Interior ss:Color="#0072BC" ss:Pattern="Solid"/>
-    </Style>
-  </Styles>`;
+  const wb = XLSX.utils.book_new();
 
   for (const [sheetName, items] of Object.entries(grouped)) {
-    // Excel limita el nombre de pestaña a 31 caracteres y prohíbe ciertos caracteres especiales
     const cleanSheetName = sheetName.replace(/[\\/*?:\[\]]/g, '').substring(0, 30) || 'Otros';
     
-    xml += `
-  <Worksheet ss:Name="${cleanSheetName}">
-    <Table>
-      <Row>`;
-    
-    headers.forEach(h => {
-      xml += `\n        <Cell ss:StyleID="Header"><Data ss:Type="String">${escapeXml(h.label)}</Data></Cell>`;
-    });
-    
-    xml += `\n      </Row>`;
-
-    items.forEach(row => {
-      xml += `\n      <Row>`;
+    const rows = items.map(row => {
+      const formattedRow = {};
       headers.forEach(h => {
         const val = typeof h.value === 'function' ? h.value(row) : row[h.key];
-        const s = val === null || val === undefined ? '' : String(val);
-        
-        const isNum = s !== '' && !isNaN(Number(s)) && isFinite(Number(s));
-        const dataType = isNum ? 'Number' : 'String';
-        const dataValue = isNum ? Number(s) : escapeXml(s);
-
-        xml += `\n        <Cell><Data ss:Type="${dataType}">${dataValue}</Data></Cell>`;
+        formattedRow[h.label] = val === null || val === undefined ? '' : val;
       });
-      xml += `\n      </Row>`;
+      return formattedRow;
     });
 
-    xml += `\n    </Table>
-  </Worksheet>`;
+    const ws = XLSX.utils.json_to_sheet(rows);
+    XLSX.utils.book_append_sheet(wb, ws, cleanSheetName);
   }
 
-  xml += `\n</Workbook>`;
-
-  function escapeXml(unsafe) {
-    return unsafe.replace(/[<>&'"]/g, function (c) {
-      switch (c) {
-        case '<': return '&lt;';
-        case '>': return '&gt;';
-        case '&': return '&amp;';
-        case '\'': return '&apos;';
-        case '"': return '&quot;';
-      }
-    });
-  }
-
-  const blob = new Blob([xml], { type: 'application/vnd.ms-excel;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename.endsWith('.xls') ? filename : `${filename}.xls`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }
 

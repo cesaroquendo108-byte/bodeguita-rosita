@@ -8,7 +8,8 @@ import pb from '../pocketbase';
 const EMPTY = { name: '', category: CATEGORIES[0].id, unit: UNITS[0], stock: 0, goal: 10, unitCost: 0, gramsPerUnit: 0, ente: 'Otro', isStateAsset: false, notaEntrega: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', expiryDate: '', serialNumber: '' };
 
 export default function Inventory() {
-  const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete, canEditInventory, canMoveInventory, applyMovement, movements, hygieneDemand, addHygieneDeficitToRequirements, demographics, assets, loanAsset, returnAsset, people } = useArocha();
+  const { inventory, addInventoryItem, updateInventoryItem, deleteInventoryItem, treasury, can, canDelete, canEditInventory, canMoveInventory, applyMovement, movements, hygieneDemand, addHygieneDeficitToRequirements, demographics, assets, loanAsset, returnAsset, people, role } = useArocha();
+  const isRegular = role === 'regular';
   const [movForm, setMovForm] = useState({ itemId: '', type: 'Salida', qty: 1, concept: '' });
   const [movMsg, setMovMsg] = useState('');
   const [hygieneAdded, setHygieneAdded] = useState({});
@@ -103,18 +104,97 @@ export default function Inventory() {
     }
   };
 
+  const categorySummary = useMemo(() => {
+    const summary = {};
+    CATEGORIES.forEach(c => {
+      summary[c.id] = { icon: c.icon, stock: 0, goal: 0, count: 0 };
+    });
+    inventory.forEach(i => {
+      const cat = i.category || 'Otro';
+      if (!summary[cat]) {
+        summary[cat] = { icon: '📦', stock: 0, goal: 0, count: 0 };
+      }
+      summary[cat].stock += Number(i.stock || 0);
+      summary[cat].goal += Number(i.goal || 0);
+      summary[cat].count += 1;
+    });
+
+    return Object.entries(summary)
+      .filter(([_, data]) => data.count > 0)
+      .map(([name, data]) => {
+        const pct = data.goal > 0 ? (data.stock / data.goal) * 100 : 100;
+        let label = '🟢 Disponible';
+        let cls = 'adquirido';
+        let barClass = 'stock-ok';
+        if (pct < 25) {
+          label = '🔴 Crítico';
+          cls = 'critico';
+          barClass = 'stock-danger';
+        } else if (pct < 75) {
+          label = '🟡 Abastecimiento Moderado';
+          cls = 'pendiente';
+          barClass = 'stock-warn';
+        }
+        return { name, icon: data.icon, label, cls, barClass, pct };
+      });
+  }, [inventory]);
+
+  if (isRegular) {
+    return (
+      <>
+        <div className="page-head">
+          <div>
+            <h1 className="page-title">📦 Recursos Disponibles</h1>
+            <p className="page-sub">Resumen de disponibilidad de suministros en el campamento.</p>
+          </div>
+        </div>
+
+        <div className="panel">
+          <h3 className="panel-title">📊 Resumen de Inventario por Categoría</h3>
+          <p style={{ fontSize: '0.86rem', color: 'var(--text-2)', marginBottom: 20 }}>
+            Por razones de seguridad y orden logístico, se muestra el estado general de abastecimiento en lugar de cantidades exactas.
+          </p>
+
+          <div className="inventory-summary-grid">
+            {categorySummary.map((c) => (
+              <div key={c.name} className="stat-card inventory-summary-card">
+                <div className="inventory-summary-header">
+                  <span className="inventory-summary-title">
+                    {c.icon} {c.name}
+                  </span>
+                  <span className={`badge ${c.cls}`} style={{ textTransform: 'none', fontSize: '0.74rem' }}>{c.label}</span>
+                </div>
+                <div className={`stock-bar ${c.barClass}`} style={{ marginTop: 'auto' }}>
+                  <div style={{ width: `${Math.min(100, c.pct)}%` }} />
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">📦 Inventario de Stock Físico
-            <button className="btn-ghost btn-sm" style={{ marginLeft: 10 }} onClick={() => exportInventory('csv')}>📥 CSV</button>
-            <button className="btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => exportInventory('excel')}>📥 Excel</button>
+          <h1 className="page-title">📦 Recursos Disponibles
+            {!isRegular && (
+              <>
+                <button className="btn-ghost btn-sm" style={{ marginLeft: 10 }} onClick={() => exportInventory('csv')}>📥 CSV</button>
+                <button className="btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => exportInventory('excel')}>📥 Excel</button>
+              </>
+            )}
           </h1>
-          <p className="page-sub">
-            Valor actual del almacén: <b style={{ color: 'var(--info)' }}>${fmt(treasury.inventoryValue)}</b> ·
-            costo de faltantes: <b style={{ color: 'var(--medium)' }}>${fmt(treasury.deficitCost)}</b>
-          </p>
+          {isRegular ? (
+            <p className="page-sub">Consulta de insumos y recursos en el campamento.</p>
+          ) : (
+            <p className="page-sub">
+              Valor actual del almacén: <b style={{ color: 'var(--info)' }}>${fmt(treasury.inventoryValue)}</b> ·
+              costo de faltantes: <b style={{ color: 'var(--medium)' }}>${fmt(treasury.deficitCost)}</b>
+            </p>
+          )}
         </div>
         {canEditInventory && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -275,72 +355,76 @@ export default function Inventory() {
         </div>
       )}
 
-      <div className="panel">
-        <h3 className="panel-title">🔑 Control de Préstamos de Equipos</h3>
-        {assets.map((a) => {
-          const borrower = a.borrowedBy ? (people.find((p) => p.id === a.borrowedBy) || {}).name : null;
-          const loanablePeople = people.filter((p) => p.presence !== 'Egresado');
-          return (
-            <div className={`verify-row ${a.status === 'Disponible' ? 'ok' : ''}`} key={a.id} style={a.status !== 'Disponible' ? { borderColor: 'var(--medium-border)', background: 'var(--medium-bg)' } : {}}>
-              <span className="name">{a.name}</span>
-              {a.status === 'Disponible' ? (
-                can('asset.loan') ? (
-                  <select className="select" style={{ marginLeft: 'auto' }} value="" disabled={loanablePeople.length === 0} onChange={(e) => e.target.value && loanAsset(a.id, e.target.value)}>
-                    <option value="">{loanablePeople.length === 0 ? 'Sin personas (censo vacío)' : 'Prestar a…'}</option>
-                    {loanablePeople.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-                  </select>
-                ) : <span className="badge adquirido" style={{ marginLeft: 'auto' }}>Disponible</span>
-              ) : (
-                <>
-                  <span className="detail" style={{ marginLeft: 'auto' }}>prestado a <b>{borrower}</b> · {a.borrowedAt}</span>
-                  {can('asset.loan') && <button className="btn-sm btn-confirm" onClick={() => returnAsset(a.id)}>↩️ Registrar Devolución</button>}
-                </>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      {!isRegular && (
+        <>
+          <div className="panel">
+            <h3 className="panel-title">🔑 Control de Préstamos de Equipos</h3>
+            {assets.map((a) => {
+              const borrower = a.borrowedBy ? (people.find((p) => p.id === a.borrowedBy) || {}).name : null;
+              const loanablePeople = people.filter((p) => p.presence !== 'Egresado');
+              return (
+                <div className={`verify-row ${a.status === 'Disponible' ? 'ok' : ''}`} key={a.id} style={a.status !== 'Disponible' ? { borderColor: 'var(--medium-border)', background: 'var(--medium-bg)' } : {}}>
+                  <span className="name">{a.name}</span>
+                  {a.status === 'Disponible' ? (
+                    can('asset.loan') ? (
+                      <select className="select" style={{ marginLeft: 'auto' }} value="" disabled={loanablePeople.length === 0} onChange={(e) => e.target.value && loanAsset(a.id, e.target.value)}>
+                        <option value="">{loanablePeople.length === 0 ? 'Sin personas (censo vacío)' : 'Prestar a…'}</option>
+                        {loanablePeople.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                      </select>
+                    ) : <span className="badge adquirido" style={{ marginLeft: 'auto' }}>Disponible</span>
+                  ) : (
+                    <>
+                      <span className="detail" style={{ marginLeft: 'auto' }}>prestado a <b>{borrower}</b> · {a.borrowedAt}</span>
+                      {can('asset.loan') && <button className="btn-sm btn-confirm" onClick={() => returnAsset(a.id)}>↩️ Registrar Devolución</button>}
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
 
-      <div className="panel">
-        <h3 className="panel-title">🧼 Calculadora de Consumo de Higiene (según censo: {demographics.total} personas, {demographics.toddlers} niño(s) ≤3 años)</h3>
-        <div className="table-wrap">
-          <table className="data">
-            <thead>
-              <tr><th>Insumo de aseo</th><th>Regla</th><th>Demanda semanal</th><th>Stock actual</th><th>Estado</th><th /></tr>
-            </thead>
-            <tbody>
-              {hygieneDemand.map((h) => (
-                <tr key={h.item}>
-                  <td style={{ fontWeight: 600 }}>{h.item}</td>
-                  <td style={{ color: 'var(--text-3)', fontSize: '0.76rem' }}>{h.rule}</td>
-                  <td><b>{h.demand}</b> {h.unit}</td>
-                  <td>{h.registered ? `${h.stock} ${h.unit}` : 'no registrado'}</td>
-                  <td>
-                    {h.demand === 0 && h.stock === 0 ? (
-                      <span className="badge" style={{ background: 'var(--border-strong)', color: 'var(--text-3)', textTransform: 'none' }}>Sin existencias (sin demanda)</span>
-                    ) : h.ok ? (
-                      <span className="badge adquirido">✓ Abastecido</span>
-                    ) : (
-                      <span className="badge critico">Deficitario (−{h.deficit})</span>
-                    )}
-                  </td>
-                  <td>
-                    {!h.ok && can('add') && (
-                      hygieneAdded[h.item]
-                        ? <span className="badge adquirido" style={{ textTransform: 'none' }}>✓ Requerido</span>
-                        : (
-                          <button className="btn-sm btn-edit" onClick={() => { addHygieneDeficitToRequirements(h); setHygieneAdded((prev) => ({ ...prev, [h.item]: true })); }}>
-                            🛒 Requerir {h.deficit}
-                          </button>
-                        )
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+          <div className="panel">
+            <h3 className="panel-title">🧼 Calculadora de Consumo de Higiene (según censo: {demographics.total} personas, {demographics.toddlers} niño(s) ≤3 años)</h3>
+            <div className="table-wrap">
+              <table className="data">
+                <thead>
+                  <tr><th>Insumo de aseo</th><th>Regla</th><th>Demanda semanal</th><th>Stock actual</th><th>Estado</th><th /></tr>
+                </thead>
+                <tbody>
+                  {hygieneDemand.map((h) => (
+                    <tr key={h.item}>
+                      <td style={{ fontWeight: 600 }}>{h.item}</td>
+                      <td style={{ color: 'var(--text-3)', fontSize: '0.76rem' }}>{h.rule}</td>
+                      <td><b>{h.demand}</b> {h.unit}</td>
+                      <td>{h.registered ? `${h.stock} ${h.unit}` : 'no registrado'}</td>
+                      <td>
+                        {h.demand === 0 && h.stock === 0 ? (
+                          <span className="badge" style={{ background: 'var(--border-strong)', color: 'var(--text-3)', textTransform: 'none' }}>Sin existencias (sin demanda)</span>
+                        ) : h.ok ? (
+                          <span className="badge adquirido">✓ Abastecido</span>
+                        ) : (
+                          <span className="badge critico">Deficitario (−{h.deficit})</span>
+                        )}
+                      </td>
+                      <td>
+                        {!h.ok && can('add') && (
+                          hygieneAdded[h.item]
+                            ? <span className="badge adquirido" style={{ textTransform: 'none' }}>✓ Requerido</span>
+                            : (
+                              <button className="btn-sm btn-edit" onClick={() => { addHygieneDeficitToRequirements(h); setHygieneAdded((prev) => ({ ...prev, [h.item]: true })); }}>
+                                🛒 Requerir {h.deficit}
+                              </button>
+                            )
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
 
       <div className="panel">
         <div className="field" style={{ maxWidth: 260, marginBottom: 14 }}>
@@ -354,11 +438,11 @@ export default function Inventory() {
         <div className="table-wrap">
           <table className="data">
             <thead>
-              <tr><th>Insumo</th><th>Categoría</th><th>Stock / Meta</th><th>Costo und.</th><th>Nivel</th><th /></tr>
+              <tr><th>Insumo</th><th>Categoría</th><th>Stock / Meta</th>{!isRegular && <th>Costo und.</th>}<th>Nivel</th>{!isRegular && <th />}</tr>
             </thead>
             <tbody>
               {filtered.length === 0 ? (
-                <tr><td colSpan="6" className="empty-state">No hay insumos en esta categoría.</td></tr>
+                <tr><td colSpan={isRegular ? 4 : 6} className="empty-state">No hay insumos en esta categoría.</td></tr>
               ) : filtered.map((i) => {
                 const pct = Number(i.goal) > 0 ? Math.min(100, (Number(i.stock) / Number(i.goal)) * 100) : 100;
                 const danger = pct < 25;
@@ -370,14 +454,16 @@ export default function Inventory() {
                       <b>{i.stock}</b> <span style={{ color: 'var(--text-3)' }}>/ {i.goal} {i.unit}</span>
                       {danger && <div className="stock-alert">⚠ Desabastecimiento</div>}
                     </td>
-                    <td>${fmt(i.unitCost || 0)}</td>
+                    {!isRegular && <td>${fmt(i.unitCost || 0)}</td>}
                     <td>
                       <div className={`stock-bar ${levelClass(i)}`}><div style={{ width: `${pct}%` }} /></div>
                     </td>
-                    <td style={{ whiteSpace: 'nowrap' }}>
-                      {canEditInventory && <button className="btn-sm btn-edit" onClick={() => startEdit(i)}>✏️</button>}{' '}
-                      {canDelete && <button className="btn-sm btn-delete" onClick={() => { if (window.confirm(`¿Eliminar "${i.name}"?`)) deleteInventoryItem(i.id); }}>🗑️</button>}
-                    </td>
+                    {!isRegular && (
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {canEditInventory && <button className="btn-sm btn-edit" onClick={() => startEdit(i)}>✏️</button>}{' '}
+                        {canDelete && <button className="btn-sm btn-delete" onClick={() => { if (window.confirm(`¿Eliminar "${i.name}"?`)) deleteInventoryItem(i.id); }}>🗑️</button>}
+                      </td>
+                    )}
                   </tr>
                 );
               })}

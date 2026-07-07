@@ -135,30 +135,49 @@ export default function Planner() {
                   <thead>
                     <tr>
                       <th>Insumo</th>
-                      <th>Stock</th>
-                      <th>Total (kg)</th>
-                      <th>Consumo/día (kg)</th>
-                      <th>Días</th>
+                      <th>Stock Actual</th>
+                      <th>Consumo/día</th>
+                      <th>Días de Abast.</th>
+                      <th>Demanda (30 Días)</th>
+                      <th>Faltante (30 Días)</th>
                       <th>Estado</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {cat.items.map(item => (
-                      <tr key={item.name} style={{ background: item.critical ? 'rgba(239,68,68,0.06)' : item.warning ? 'rgba(245,158,11,0.06)' : 'transparent' }}>
-                        <td style={{ fontWeight: 600 }}>{item.name}</td>
-                        <td>{item.stock} {item.unit}</td>
-                        <td>{(item.totalGrams / 1000).toFixed(1)}</td>
-                        <td>{(item.dailyConsumptionGrams / 1000).toFixed(1)}</td>
-                        <td style={{ fontWeight: 700, color: item.critical ? 'var(--critical)' : item.warning ? '#f59e0b' : 'var(--ok)' }}>
-                          {item.days}
-                        </td>
-                        <td>
-                          {item.critical && <span className="badge critico">🚨 CRÍTICO</span>}
-                          {item.warning && <span className="badge pendiente">⚠ BAJO</span>}
-                          {!item.critical && !item.warning && <span className="badge adquirido">✅ OK</span>}
-                        </td>
-                      </tr>
-                    ))}
+                    {cat.items.map(item => {
+                      const requiredUnits = Math.ceil((item.dailyConsumptionGrams * 30) / (item.gpu || 1000));
+                      const stockVal = Math.round(item.stock);
+                      const diff = stockVal - requiredUnits;
+                      const deficit = diff < 0 ? Math.abs(diff) : 0;
+
+                      return (
+                        <tr key={item.name} style={{ background: item.critical ? 'rgba(239,68,68,0.06)' : item.warning ? 'rgba(245,158,11,0.06)' : 'transparent' }}>
+                          <td style={{ fontWeight: 600 }}>{item.name}</td>
+                          <td style={{ fontWeight: 600 }}>{stockVal} {item.unit}</td>
+                          <td>{(item.dailyConsumptionGrams / 1000).toFixed(2)} kg/día</td>
+                          <td style={{ fontWeight: 800, color: item.critical ? 'var(--critical)' : item.warning ? '#f59e0b' : 'var(--ok)' }}>
+                            {item.days} día(s)
+                          </td>
+                          <td>{requiredUnits} {item.unit}</td>
+                          <td>
+                            {diff < 0 ? (
+                              <span className="badge critico" style={{ textTransform: 'none', fontWeight: 700 }}>
+                                🔴 Faltan {deficit} {item.unit}
+                              </span>
+                            ) : (
+                              <span className="badge adquirido" style={{ textTransform: 'none' }}>
+                                🟢 Cubierto
+                              </span>
+                            )}
+                          </td>
+                          <td>
+                            {item.critical && <span className="badge critico">🚨 CRÍTICO</span>}
+                            {item.warning && <span className="badge pendiente">⚠ BAJO</span>}
+                            {!item.critical && !item.warning && <span className="badge adquirido">✅ OK</span>}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

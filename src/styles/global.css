@@ -25,7 +25,13 @@ input, select, textarea { font-family: inherit; }
 }
 .side-brand .name { font-weight: 800; font-size: 1.15rem; color: var(--accent); }
 .side-brand .sub { font-size: 0.66rem; color: var(--text-3); letter-spacing: 0.06em; text-transform: uppercase; }
-.side-nav { display: flex; flex-direction: column; gap: 4px; }
+.side-nav {
+  display: flex; flex-direction: column; gap: 4px;
+  overflow-y: auto; flex: 1; margin-bottom: 12px;
+  scrollbar-width: thin;
+}
+.side-nav::-webkit-scrollbar { width: 4px; }
+.side-nav::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 4px; }
 .side-link {
   display: flex; align-items: center; gap: 11px; background: none; color: var(--text-2);
   font-size: 0.92rem; font-weight: 500; padding: 11px 12px; border-radius: var(--radius-sm);
@@ -144,9 +150,9 @@ input, select, textarea { font-family: inherit; }
 
 /* ============ Tablas ============ */
 .table-wrap { overflow-x: auto; }
-table.data { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+table.data { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
 table.data th {
-  text-align: left; color: var(--text-3); font-weight: 600; font-size: 0.72rem;
+  text-align: left; color: var(--text-3); font-weight: 600; font-size: 0.8rem;
   text-transform: uppercase; letter-spacing: 0.06em; padding: 10px 12px; border-bottom: 1px solid var(--border-strong);
 }
 table.data td { padding: 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
@@ -433,3 +439,118 @@ table.data tr:hover td { background: var(--accent-light); background: rgba(0, 11
 /* Alertas críticas: pulso gentil (sin parpadeo chillón) */
 .blink { animation: gentlePulse 2s ease-in-out infinite; }
 @keyframes gentlePulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.85; } }
+
+/* ============ Optimizaciones de accesibilidad y pantalla táctil en celulares pequeños ============ */
+@media (max-width: 480px) {
+  .form-row { display: flex; flex-direction: column; gap: 12px; }
+  .form-row .field { grid-column: auto !important; }
+  .stats-grid { grid-template-columns: 1fr !important; gap: 10px; }
+  .stat-card, .panel, .card { padding: 14px !important; }
+  .page-title { font-size: 1.35rem; }
+  .page-sub { font-size: 0.82rem; }
+  .bottom-nav button { min-width: 55px; font-size: 0.58rem; }
+  /* Tablas responsivas */
+  .table-wrap {
+    margin: 0 -14px;
+    padding: 0 14px;
+    -webkit-overflow-scrolling: touch;
+  }
+}
+
+/* ============ Resumen de Inventario (Vista Regular) ============ */
+.inventory-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+.inventory-summary-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 16px 18px;
+}
+.inventory-summary-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.inventory-summary-title {
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--text-1);
+}
+@media (max-width: 480px) {
+  .inventory-summary-grid {
+    grid-template-columns: 1fr !important;
+    gap: 10px !important;
+  }
+  .inventory-summary-card {
+    padding: 14px 16px !important;
+  }
+  .inventory-summary-title {
+    font-size: 0.9rem !important;
+  }
+}
+
+/* ============ Footer global de página ============ */
+.app-footer {
+  margin-top: 40px;
+  padding: 24px 0 10px 0;
+  border-top: 1px solid var(--border-strong);
+  font-size: 0.8rem;
+  color: var(--text-3);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.app-footer-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.app-footer-socials {
+  display: flex;
+  gap: 14px;
+}
+.app-footer-socials a {
+  color: var(--text-3);
+  text-decoration: none;
+  font-size: 1.1rem;
+  transition: color 0.15s;
+}
+.app-footer-socials a:hover {
+  color: var(--accent);
+}
+.app-footer-links {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.app-footer-links a, .app-footer-links button {
+  background: none;
+  border: none;
+  padding: 0;
+  color: var(--text-2);
+  text-decoration: none;
+  font-size: 0.8rem;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.app-footer-links a:hover, .app-footer-links button:hover {
+  color: var(--accent);
+}
+.app-footer-desc {
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--text-3);
+}
+
+@media print {
+  .app-footer {
+    display: none !important;
+  }
+}

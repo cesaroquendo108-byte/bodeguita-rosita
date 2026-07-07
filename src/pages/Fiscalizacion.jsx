@@ -73,7 +73,7 @@ export default function Fiscalizacion() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">🏛️ Fiscalización de Bienes del Estado</h1>
+          <h1 className="page-title">🏛️ Bienes de la Comunidad</h1>
           <p className="page-sub">{stateAssets.length} bien(es) del estado registrados con código de barras. Escanea para verificar que un bien está registrado y evitar sustituciones.</p>
         </div>
         <button className="btn-ghost no-print" onClick={printLabels}>🖨️ Imprimir etiquetas QR</button>

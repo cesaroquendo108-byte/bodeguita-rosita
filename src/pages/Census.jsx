@@ -36,13 +36,14 @@ const compressImage = (file, maxWidth, maxHeight, quality = 0.75) => {
   });
 };
 
-const EMPTY = { name: '', age: '', ci: '', rif: '', email: '', phone: '', sex: SEXES[0], marital_status: 'Soltero/a', last_company_worked: '', condition: 'Ninguna', medication: 'Ninguna', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', presence: 'Presente', schooling: 'No aplica', employment: 'No aplica', skills: 'Sin experiencia técnica', photo: '', ci_photo: '' };
+const EMPTY = { name: '', age: '', ci: '', rif: '', email: '', phone: '', sex: SEXES[0], marital_status: 'Soltero/a', last_company_worked: '', condition: 'Ninguna', medication: 'Ninguna', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', presence: 'Presente', schooling: 'No aplica', employment: 'No aplica', skills: 'Sin experiencia técnica', photo: '', ci_photo: '', isUnaccompanied: false, isFhh: false };
 
 export default function Census() {
   const {
     people, demographics, addPerson, updatePerson, deletePerson, can, canDelete,
     medicineStatusFor, requireMedicine, medDoseToday, registerMedDose,
     exitPasses, addExitPass, confirmReturn, overduePasses, registerKit, kits,
+    role,
   } = useArocha();
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
@@ -158,6 +159,13 @@ export default function Census() {
     setRedAyudaAlert(null);
     setCedulaLookup((s) => ({ ...s, msg: '', ok: false }));
   };
+
+  const clearForm = () => {
+    setForm(EMPTY);
+    setEditing(null);
+    setRedAyudaAlert(null);
+    setCedulaLookup({ nac: 'V', loading: false, msg: '', ok: false });
+  };
   const startEdit = (p) => {
     setEditing(p.id);
     setForm({
@@ -181,6 +189,8 @@ export default function Census() {
       skills: p.skills || 'Sin experiencia técnica',
       photo: p.photo || '',
       ci_photo: p.ci_photo || '',
+      isUnaccompanied: p.isUnaccompanied || false,
+      isFhh: p.isFhh || false,
     });
     setShowForm(true);
     setRedAyudaAlert(null);
@@ -212,11 +222,35 @@ export default function Census() {
   const activePasses = exitPasses.filter((p) => p.status === 'Fuera');
   const D = demographics;
 
+  if (role === 'regular') {
+    return (
+      <>
+        <div className="page-head">
+          <div>
+            <h1 className="page-title">🧑‍🤝‍🧑 Personas Protegidas</h1>
+            <p className="page-sub">Información de protección y asistencia humanitaria.</p>
+          </div>
+        </div>
+
+        <div className="panel" style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--text-2)', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 16 }}>
+          <span style={{ fontSize: '3rem', lineHeight: 1 }}>🔒</span>
+          <h3 style={{ fontSize: '1.2rem', fontWeight: 700, margin: 0 }}>Acceso Restringido</h3>
+          <p style={{ maxWidth: 460, margin: '0 auto', fontSize: '0.9rem', lineHeight: 1.5 }}>
+            Tu usuario tiene asignado el rol <b>Regular</b>. Por razones de seguridad y privacidad de datos, no tienes permisos para registrar personas ni visualizar el censo.
+          </p>
+          <p style={{ maxWidth: 460, margin: '0 auto', fontSize: '0.82rem', color: 'var(--text-3)' }}>
+            Si eres personal de gestión o colaborador del refugio, solicita a un administrador que promueva tu cuenta al rol correspondiente.
+          </p>
+        </div>
+      </>
+    );
+  }
+
   return (
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">🧑‍🤝‍🧑 Censo de Damnificados</h1>
+          <h1 className="page-title">🧑‍🤝‍🧑 Personas Protegidas</h1>
           <p className="page-sub">{D.total} activos · {D.presentCount} presentes hoy · {D.unschooledMinors.length} menor(es) sin escuela.</p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -230,11 +264,13 @@ export default function Census() {
         </div>
       </div>
 
-      <div className="stats-grid">
+      <div className="stats-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))' }}>
         <div className="stat-card"><span className="ico">🧑‍🤝‍🧑</span><div className="num">{D.total}</div><div className="lbl">Activos ({D.presentCount} presentes)</div><div className="extra">♀ {D.female} · ♂ {D.male}</div></div>
-        <div className="stat-card"><span className="ico">🧒</span><div className="num">{D.kids}</div><div className="lbl">Niños (0-12)</div><div className="extra">{D.teens} adolescentes · {D.toddlers} bebés ≤3</div></div>
-        <div className="stat-card"><span className="ico">🎒</span><div className="num" style={{ color: D.unschooledMinors.length ? 'var(--critical)' : 'var(--low)' }}>{D.unschooledMinors.length}</div><div className="lbl">Menores desescolarizados</div><div className="extra">coordinar cupos o tutoría</div></div>
-        <div className="stat-card"><span className="ico">🚑</span><div className="num" style={{ color: D.medicalAlerts.length ? 'var(--critical)' : 'var(--low)' }}>{D.medicalAlerts.length}</div><div className="lbl">Alertas médicas</div><div className="extra">con medicación específica</div></div>
+        <div className="stat-card"><span className="ico">🧒</span><div className="num">{D.kids}</div><div className="lbl">Niños (0-12)</div><div className="extra">{D.teens} adol. · {D.toddlers} bebés ≤3</div></div>
+        <div className="stat-card" style={{ cursor: 'pointer' }}><span className="ico">⚠️</span><div className="num" style={{ color: D.uascCount > 0 ? 'var(--critical)' : 'var(--low)' }}>{D.uascCount}</div><div className="lbl">Menores No Acompañados</div><div className="extra">Tasa UASC: {D.uascPct.toFixed(0)}%</div></div>
+        <div className="stat-card" style={{ cursor: 'pointer' }}><span className="ico">👩‍👧‍👦</span><div className="num" style={{ color: D.fhhCount > 0 ? 'var(--accent)' : 'var(--low)' }}>{D.fhhCount}</div><div className="lbl">Jefas de Hogar (FHH)</div><div className="extra">Tasa FHH: {D.fhhPct.toFixed(0)}%</div></div>
+        <div className="stat-card"><span className="ico">🎒</span><div className="num" style={{ color: D.unschooledMinors.length ? 'var(--critical)' : 'var(--low)' }}>{D.unschooledMinors.length}</div><div className="lbl">Desescolarizados</div><div className="extra">coordinar tutoría</div></div>
+        <div className="stat-card"><span className="ico">🚑</span><div className="num" style={{ color: D.medicalAlerts.length ? 'var(--critical)' : 'var(--low)' }}>{D.medicalAlerts.length}</div><div className="lbl">Alertas médicas</div><div className="extra">con medicamentos</div></div>
       </div>
 
       {overduePasses.length > 0 && (
@@ -307,6 +343,18 @@ export default function Census() {
               <div className="field"><label>Escolaridad (menores)</label><select value={form.schooling} onChange={(e) => setForm({ ...form, schooling: e.target.value })}>{SCHOOLING.map((s) => <option key={s}>{s}</option>)}</select></div>
               <div className="field"><label>Situación de empleo</label><select value={form.employment} onChange={(e) => setForm({ ...form, employment: e.target.value })}>{EMPLOYMENT.map((s) => <option key={s}>{s}</option>)}</select></div>
               <div className="field"><label>Habilidad / oficio (brigadas)</label><select value={form.skills} onChange={(e) => setForm({ ...form, skills: e.target.value })}>{SKILL_CLUSTERS.map((s) => <option key={s}>{s}</option>)}</select></div>
+              {form.age && Number(form.age) < 18 && (
+                <div style={{ gridColumn: 'span 2', display: 'flex', alignItems: 'center', gap: 8, margin: '4px 0' }}>
+                  <input type="checkbox" id="isUnaccompanied" checked={form.isUnaccompanied || false} onChange={(e) => setForm({ ...form, isUnaccompanied: e.target.checked })} style={{ width: 'auto', minHeight: 'auto', marginBottom: 0 }} />
+                  <label htmlFor="isUnaccompanied" style={{ marginBottom: 0, fontWeight: 500, cursor: 'pointer' }}>🧒 Menor no acompañado o separado (UASC)</label>
+                </div>
+              )}
+              {form.sex === 'Femenino' && (
+                <div style={{ gridColumn: 'span 2', display: 'flex', alignItems: 'center', gap: 8, margin: '4px 0' }}>
+                  <input type="checkbox" id="isFhh" checked={form.isFhh || false} onChange={(e) => setForm({ ...form, isFhh: e.target.checked })} style={{ width: 'auto', minHeight: 'auto', marginBottom: 0 }} />
+                  <label htmlFor="isFhh" style={{ marginBottom: 0, fontWeight: 500, cursor: 'pointer' }}>👩 Jefa de hogar / Madre soltera (FHH)</label>
+                </div>
+              )}
               <div className="field">
                 <label>Foto de Perfil 👤</label>
                 <input type="file" accept="image/*" capture="user" onChange={(e) => handlePhotoChange(e, 'photo')} />
@@ -318,7 +366,10 @@ export default function Census() {
                 {form.ci_photo && <img src={form.ci_photo} alt="Vista previa" style={{ height: 40, borderRadius: 4, objectFit: 'cover', marginTop: 8, border: '1px solid var(--border-strong)' }} />}
               </div>
             </div>
-            <button type="submit" className="btn-primary">{editing ? 'Guardar cambios' : 'Registrar en el censo'}</button>
+            <div style={{ display: 'flex', gap: 10, marginTop: 8 }}>
+              <button type="submit" className="btn-primary" style={{ flex: 1 }}>{editing ? 'Guardar cambios' : 'Registrar en el censo'}</button>
+              <button type="button" className="btn-ghost" onClick={clearForm} style={{ flex: '0 0 auto', padding: '0 18px' }} title="Limpiar datos">🧹 Limpiar</button>
+            </div>
           </form>
         </div>
       )}
@@ -467,7 +518,11 @@ export default function Census() {
                         {p.photo ? <img src={p.photo} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : '👤'}
                       </span>
                       <div>
-                        <div style={{ fontSize: '0.9rem' }}>{p.name}</div>
+                        <div style={{ fontSize: '0.9rem', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          {p.name}
+                          {p.isUnaccompanied && <span className="badge critico" style={{ padding: '2px 6px', fontSize: '0.65rem', textTransform: 'none', borderRadius: 4 }} title="Menor no acompañado o separado">🧒 UASC</span>}
+                          {p.isFhh && <span className="badge alto" style={{ padding: '2px 6px', fontSize: '0.65rem', textTransform: 'none', borderRadius: 4 }} title="Madre soltera / Jefa de hogar">👩 FHH</span>}
+                        </div>
                         <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', fontWeight: 'normal' }}>
                           📍 {p.parish || 'Petare'} ({p.state || 'Miranda'})
                         </div>

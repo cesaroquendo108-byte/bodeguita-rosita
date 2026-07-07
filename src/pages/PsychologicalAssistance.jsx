@@ -78,7 +78,7 @@ export default function PsychologicalAssistance() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">🧠 Apoyo Psicológico y Salud Mental</h1>
+          <h1 className="page-title">🧠 Apoyo Emocional Activo</h1>
           <p className="page-sub">
             Atención humana y contención emocional para los damnificados del terremoto.
           </p>

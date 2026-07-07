@@ -10,7 +10,7 @@ const GoogleIcon = () => (
   </svg>
 );
 
-export default function Login() {
+export default function Login({ onBack }) {
   const { loginPassword, register, loginGoogle, loginDemo } = useArocha();
   const [tab, setTab] = useState('login');
   const [form, setForm] = useState({ name: '', email: '', password: '' });
@@ -35,11 +35,17 @@ export default function Login() {
   };
 
   return (
-    <div className="login-screen">
-      <div className="login-card">
+    <div className="login-screen" style={{ position: 'relative', width: '100vw', height: '100vh', background: '#F7F3F2', display: 'flex', alignItems: 'center', justifyContent: 'center', overflow: 'hidden' }}>
+      <div style={{ position: 'absolute', inset: 0, background: 'radial-gradient(640px 420px at 82% 18%, #FBE8E6 0%, rgba(251,232,230,0) 70%), radial-gradient(560px 400px at 12% 88%, #FBE8E6 0%, rgba(251,232,230,0) 70%)', pointerEvents: 'none' }}></div>
+      <div className="login-card" style={{ position: 'relative', background: '#FFFFFF', border: '1px solid #F0E4E2', borderRadius: '24px', padding: '44px 40px', boxShadow: '0 18px 50px rgba(38,34,43,.10)', maxWidth: '440px', zIndex: 2 }}>
+        {onBack && (
+          <button type="button" onClick={onBack} style={{ display: 'block', background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: '0.85rem', marginBottom: 16, textAlign: 'left', padding: 0 }}>
+            ← Volver a la Landing Page
+          </button>
+        )}
         <div className="login-logo">A</div>
-        <h1>Arocha</h1>
-        <p className="tag">Portal de Control Interno de Refugios</p>
+        <h1 style={{ color: '#26222B', fontWeight: 800 }}>Arocha</h1>
+        <p className="tag" style={{ color: 'var(--text-3)', fontSize: '0.84rem' }}>Portal de Control Interno de Refugios</p>
 
         <div className="login-tabs" style={{ display: 'flex', background: 'var(--card-2)', padding: 4, borderRadius: 9, marginBottom: 18 }}>
           <button className={tab === 'login' ? 'btn-primary' : 'btn-ghost'} style={{ flex: 1, padding: 9, border: 'none' }} onClick={() => { setTab('login'); setError(''); }}>Entrar</button>

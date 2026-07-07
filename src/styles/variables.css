@@ -3,26 +3,26 @@
    (ACNUR/UNHCR + Crisis Text Line) — tema claro
    ============================================================ */
 :root {
-  /* Marca — Azul ACNUR (protección y resguardo) */
-  --accent: #0072BC;        /* azul institucional */
-  --accent-light: #2b8fd6;  /* realce / links */
-  --accent-dark: #1e3a8a;   /* hover profundo */
-  --accent-ink: #ffffff;    /* texto sobre azul */
+  /* Marca — Rojo/Rosa Cálido (Ayuda en Crisis) */
+  --accent: #E23744;        /* rojo primario */
+  --accent-light: #FDF3F1;  /* rosa pálido */
+  --accent-dark: #C62A38;   /* rojo hover */
+  --accent-ink: #ffffff;    /* texto sobre rojo */
 
   /* Fondos — neutralidad acogedora */
-  --bg: #f4f7f6;            /* gris-menta muy pálido */
+  --bg: #F7F3F2;            /* gris-cálido muy pálido */
   --card: #ffffff;          /* tarjetas blancas */
-  --card-2: #f1f5f9;        /* superficies secundarias */
-  --border: #e6ebef;
-  --border-strong: #cbd5e1;
+  --card-2: #FDF3F1;        /* superficies secundarias */
+  --border: #F0E4E2;
+  --border-strong: #E8DCD9;
 
   /* Sidebar oscuro (azul pizarra) */
-  --bg-sidebar: #0f172a;
+  --bg-sidebar: #26222B;    /* Tinta oscura */
 
   /* Texto — Slate Teal legible */
-  --text-1: #244c5a;        /* principal */
-  --text-2: #5b6b7a;        /* soporte */
-  --text-3: #94a3b8;        /* metadatos */
+  --text-1: #26222B;        /* principal (Tinta) */
+  --text-2: #524C57;        /* soporte (Texto) */
+  --text-3: #837C88;        /* metadatos (Muted) */
 
   /* Estados / urgencias */
   --critical: #ef3346;
@@ -56,6 +56,6 @@
   --shadow: 0 4px 6px -1px rgba(36, 76, 90, 0.06), 0 2px 4px -2px rgba(36, 76, 90, 0.05);
   --sidebar-w: 228px;
 
-  font-family: 'Public Sans', 'Lato', 'Outfit', system-ui, sans-serif;
+  font-family: 'Figtree', 'Public Sans', 'Lato', system-ui, sans-serif;
   color-scheme: light;
 }

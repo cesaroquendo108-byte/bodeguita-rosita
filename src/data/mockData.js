@@ -32,7 +32,7 @@ export const CATEGORIES = [
 ];
 
 // Entes donantes (para fiscalización / trazabilidad de bienes del estado)
-export const ENTES = ['CORPOELEC', 'Concejo Municipal', 'Donación China', 'Funsasen', 'FUNSASEN', 'FASMEE - MPPEE', 'Viejo Almacén', 'Venezuela Productiva', 'Otro'];
+export const ENTES = ['CORPOELEC', 'Concejo Municipal', 'Donación China', 'Funsasen', 'FUNSASEN', 'FASMEE - MPPEE', 'Viejo Almacén', 'Venezuela Productiva', 'Fundación Brendi', 'Bodegón Petare C.A.', 'Otro'];
 
 export const WALLET_CATEGORIES = ['Donación', 'Alimentos', 'Medicinas', 'Aseo', 'Gas/Energía', 'Transporte', 'Servicios', 'Infraestructura', 'Otro'];
 export const URGENCIES = ['Crítico', 'Alto', 'Medio', 'Bajo'];
@@ -87,6 +87,7 @@ const item = (name, category, unit, stock, opts = {}) => ({
   stock, goal: opts.goal ?? stock, unitCost: opts.unitCost ?? 0, gramsPerUnit: opts.gpu ?? 0,
   ente: opts.ente || 'Otro', isStateAsset: opts.state ?? false, notaEntrega: opts.nota || '', parish: P,
   state: 'Miranda', municipality: 'Sucre',
+  serialNumber: opts.serialNumber || '',
 });
 
 export const mockInventory = [
@@ -273,6 +274,72 @@ export const mockInventory = [
   item('Bolsas negras (40kg x100)', 'Limpieza', 'paquetes', 5, { ente: 'Viejo Almacén', nota: 'Facturas 00010880/10878' }),
   item('Bolsas negras (30kg x200)', 'Limpieza', 'paquetes', 3, { ente: 'Viejo Almacén', nota: 'Facturas 00010880/10878' }),
   item('Papel higiénico (bulto)', 'Higiene', 'bultos', 5, { ente: 'Viejo Almacén', nota: 'Facturas 00010880/10878' }),
+
+  // === Fundación Brendi — Refugio Petare Arocha (04/07/2026) ===
+  // 1. Vajilla y Servicio de Comedor
+  item('Menajes (platos/bandejas de comida)', 'Mobiliario', 'unidades', 60, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Vasos', 'Mobiliario', 'unidades', 60, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Soperas', 'Mobiliario', 'unidades', 60, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Jarras plásticas con 4 vasos', 'Mobiliario', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Juegos de cucharillas (12 uds)', 'Mobiliario', 'juegos', 5, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Juegos de tenedores (12 uds)', 'Mobiliario', 'juegos', 5, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Juegos de cuchillos (12 uds)', 'Mobiliario', 'juegos', 5, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Porta cubiertos', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+
+  // 2. Equipos Mayor, Conservación y Almacenamiento
+  item('Hielera de 45 kg', 'Electrodomésticos', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Licuadora de 1.5 lts', 'Electrodomésticos', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Filtro purificador de agua', 'Electrodomésticos', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Carrito de bandejas', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Escurridor de bandejas', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+
+  // 3. Ollas y Cocción
+  item('Olla de presión de 9 lts', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Caldero de aluminio grande', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Caldero de aluminio pequeño', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Encendedor de gas', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+
+  // 4. Utensilios de Preparación y Corte
+  item('Cuchillo grande', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Cuchillo pequeño', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Tabla de picar (50x35)', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Espátulas triangulares multiusos', 'Mobiliario', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Tenedores de tres puntas grandes', 'Mobiliario', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Cuchara grande de metal', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Pinza grande', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Pinza pequeña', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Batidor de globo', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Pelador de papas', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Exprimidor de limones', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Rallo', 'Mobiliario', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Coladores de café', 'Mobiliario', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+
+  // 5. Contenedores y Logística de Agua
+  item('Bañeras', 'Contenedores y Desechos', 'unidades', 10, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Poncheras', 'Contenedores y Desechos', 'unidades', 10, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Tobos de 14 lts', 'Contenedores y Desechos', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Tobo de 85 lts', 'Contenedores y Desechos', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Tobo de 150 lts', 'Contenedores y Desechos', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+
+  // 6. Mantenimiento, Limpieza e Higiene
+  item('Esponjas de fregar (Fundación Brendi)', 'Limpieza', 'unidades', 24, { ente: 'Fundación Brendi', nota: 'Refugio Petare' }),
+  item('Esponjas de brillo', 'Limpieza', 'unidades', 12, { ente: 'Fundación Brendi', nota: 'Refugio Petare' }),
+  item('Escobas (Fundación Brendi)', 'Limpieza', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Haraganes (Fundación Brendi)', 'Limpieza', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Mopas de trapear', 'Limpieza', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+
+  // === Donación Nueva de CORPOELEC ===
+  item('Colchones (CORPOELEC)', 'Colchonetas', 'unidades', 96, { ente: 'CORPOELEC', state: true, nota: 'Donación Nueva' }),
+  item('Literas (CORPOELEC)', 'Mobiliario', 'unidades', 28, { ente: 'CORPOELEC', state: true, nota: 'Donación Nueva' }),
+  item('Juegos de sábanas (CORPOELEC)', 'Artículos Personales', 'juegos', 56, { ente: 'CORPOELEC', state: true, nota: 'Donación Nueva' }),
+  item('Almohadas (CORPOELEC)', 'Artículos Personales', 'unidades', 56, { ente: 'CORPOELEC', state: true, nota: 'Donación Nueva' }),
+
+  // === Donación Nueva de Concejo Municipal ===
+  item('Ventiladores de pedestal Fortunne', 'Electrodomésticos', 'unidades', 3, { ente: 'Concejo Municipal', state: true, nota: 'Donación Pedestal' }),
+  item('Bases articuladas para TV (Newkool NK117B2)', 'Mobiliario', 'unidades', 2, { ente: 'Concejo Municipal', state: true, nota: 'NK117B2' }),
+
+  // === Donación Bodegón Petare C.A. ===
+  item('Cepillos Sanibal para W.C. (Palma)', 'Limpieza', 'unidades', 10, { ente: 'Bodegón Petare C.A.', nota: 'Factura N° 00018349' }),
 ];
 
 // ---- Requerimientos (limpio) ----
@@ -379,3 +446,37 @@ export const mockHabitability = {
 
 // ---- Activos / préstamos (limpio) ----
 export const mockAssets = [];
+
+// ---- Buzón de Atención (Quejas / Sugerencias) ----
+export const mockComplaints = [
+  {
+    id: 'c1',
+    createdAt: '2026-07-04T10:00:00Z',
+    authorName: 'Anónimo',
+    category: 'Infraestructura',
+    urgency: 'Alta',
+    description: 'Hay una gotera fuerte en el ala B que está mojando una de las colchonetas.',
+    status: 'Pendiente',
+    resolutionNotes: ''
+  },
+  {
+    id: 'c2',
+    createdAt: '2026-07-03T15:30:00Z',
+    authorName: 'María Rodríguez',
+    category: 'Convivencia',
+    urgency: 'Media',
+    description: 'El ruido en los pasillos después de las 10:00 PM no está dejando dormir a los niños.',
+    status: 'En revisión',
+    resolutionNotes: 'Se habló con los coordinadores de guardia para reforzar el horario de silencio.'
+  },
+  {
+    id: 'c3',
+    createdAt: '2026-07-02T08:00:00Z',
+    authorName: 'Juan Pérez',
+    category: 'Alimentación',
+    urgency: 'Media',
+    description: 'Falta agua potable fría en el comedor durante el almuerzo.',
+    status: 'Resuelta',
+    resolutionNotes: 'Se habilitó un botellón adicional con hielo en la mesa de servicio.'
+  }
+];

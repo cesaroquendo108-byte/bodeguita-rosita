@@ -15,31 +15,51 @@ import Shifts from './pages/Shifts';
 import AuditReport from './pages/AuditReport';
 import Roles from './pages/Roles';
 import PsychologicalAssistance from './pages/PsychologicalAssistance';
+import Complaints from './pages/Complaints';
+import Deliveries from './pages/Deliveries';
+import Requisitions from './pages/Requisitions';
+import OnboardingTutorial from './components/OnboardingTutorial';
+import Footer from './components/Footer';
+import PrivacyPolicy from './pages/PrivacyPolicy';
 
 export default function App() {
-  const { user, view } = useArocha();
+  const { user, view, role } = useArocha();
 
   if (!user) return <Login />;
+
+  const isRegular = role === 'regular';
+  const allowedViews = ['census', 'requirements', 'inventory', 'shifts', 'complaints', 'requisitions', 'privacy'];
+  const activeView = isRegular && !allowedViews.includes(view) ? 'census' : view;
 
   return (
     <div className="shell">
       <Sidebar />
       <main className="main">
-        {view === 'dashboard' && <Dashboard />}
-        {view === 'census' && <Census />}
-        {view === 'wallet' && <Wallet />}
-        {view === 'requirements' && <Requirements />}
-        {view === 'inventory' && <Inventory />}
-        {view === 'fiscalizacion' && <Fiscalizacion />}
-        {view === 'planner' && <Planner />}
-        {view === 'activities' && <Activities />}
-        {view === 'habitability' && <Habitability />}
-        {view === 'logbook' && <LogBook />}
-        {view === 'shifts' && <Shifts />}
-        {view === 'audit' && <AuditReport />}
-        {view === 'roles' && <Roles />}
-        {view === 'psicologia' && <PsychologicalAssistance />}
+        <div style={{ minHeight: 'calc(100vh - 150px)', display: 'flex', flexDirection: 'column' }}>
+          <div style={{ flex: 1 }}>
+            {activeView === 'dashboard' && <Dashboard />}
+            {activeView === 'census' && <Census />}
+            {activeView === 'wallet' && <Wallet />}
+            {activeView === 'requirements' && <Requirements />}
+            {activeView === 'inventory' && <Inventory />}
+            {activeView === 'fiscalizacion' && <Fiscalizacion />}
+            {activeView === 'planner' && <Planner />}
+            {activeView === 'activities' && <Activities />}
+            {activeView === 'habitability' && <Habitability />}
+            {activeView === 'logbook' && <LogBook />}
+            {activeView === 'shifts' && <Shifts />}
+            {activeView === 'audit' && <AuditReport />}
+            {activeView === 'roles' && <Roles />}
+            {activeView === 'psicologia' && <PsychologicalAssistance />}
+            {activeView === 'complaints' && <Complaints />}
+            {activeView === 'deliveries' && <Deliveries />}
+            {activeView === 'requisitions' && <Requisitions />}
+            {activeView === 'privacy' && <PrivacyPolicy />}
+          </div>
+          <Footer />
+        </div>
       </main>
+      <OnboardingTutorial />
     </div>
   );
 }

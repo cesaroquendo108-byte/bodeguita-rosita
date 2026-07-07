@@ -4,8 +4,8 @@ import { Capacitor } from '@capacitor/core';
 import { LocalNotifications } from '@capacitor/local-notifications';
 import {
   ORG, mockTransactions, mockInventory, mockRequirements, mockPlanner,
-  mockPeople, mockActivities, mockHabitability, mockAssets,
-  RECIPES, HYGIENE_RATES, DAYS, MEALS, DEFAULT_ADMINS, nextBarcode,
+  mockPeople, mockActivities, mockHabitability, mockAssets, mockComplaints,
+  RECIPES, HYGIENE_RATES, DAYS, MEALS, DEFAULT_ADMINS, nextBarcode, OWNER_EMAIL,
 } from '../data/mockData';
 import pb, {
   pbUser, loginPassword, registerUser, loginGoogle as pbLoginGoogle, logoutPB,
@@ -36,6 +36,23 @@ function migrateInventoryToRealData(loadedInventory) {
 
   let changed = false;
 
+  // 0. Deduplicar por nombre normado
+  const seen = new Set();
+  const deduped = [];
+  loadedInventory.forEach(item => {
+    const n = norm(item.name);
+    if (!seen.has(n)) {
+      seen.add(n);
+      deduped.push({ ...item });
+    } else {
+      changed = true;
+      const first = deduped.find(i => norm(i.name) === n);
+      if (first) {
+        first.stock = Number(first.stock || 0) + Number(item.stock || 0);
+      }
+    }
+  });
+
   // 1. Revertir el ente donante de los primeros ítems a "Donación China" si se migraron por error
   const chinaMap = {
     'papel higienico (rollos)': 'Donación China',
@@ -45,7 +62,7 @@ function migrateInventoryToRealData(loadedInventory) {
     'agua mineral': 'Donación China'
   };
 
-  let updated = loadedInventory.map(item => {
+  let updated = deduped.map(item => {
     const n = norm(item.name);
     if (chinaMap[n] && item.ente !== 'Donación China') {
       changed = true;
@@ -120,8 +137,11 @@ function migrateInventoryToRealData(loadedInventory) {
     'aceite comestible (caja)': 'Alimentos',
     'sal (bulto)': 'Alimentos',
     'cubito de caldo (kg)': 'Alimentos',
+    'cubito de caldo (g)': 'Alimentos',
     'carmencita (kg)': 'Alimentos',
+    'carmencita (g)': 'Alimentos',
     'color de cocina (kg)': 'Alimentos',
+    'color de cocina (g)': 'Alimentos',
     'pasta de tomate': 'Alimentos',
     'salsa de tomate (galon)': 'Alimentos',
     'salsa de ajo (galon)': 'Alimentos',
@@ -395,6 +415,7 @@ export function ArochaProvider({ children }) {
   const [demoUser, setDemoUser] = useLocalStorage('arocha2_demo_user', null);
   const [manualRate, setManualRate] = useLocalStorage('arocha2_manual_rate', null);
   const [psyRequests, setPsyRequests] = useLocalStorage('arocha2_psy_requests', []);
+  const [complaints, setComplaints] = useLocalStorage('arocha2_complaints', mockComplaints);
 
   // Migrar recetas para asegurar que todas las por defecto estén disponibles
   useEffect(() => {
@@ -411,6 +432,87 @@ export function ArochaProvider({ children }) {
       }
     }
   }, [recipes, setRecipes]);
+
+  // Migrar inventario para asegurar que todos los items por defecto estén disponibles y tengan la estructura correcta
+  useEffect(() => {
+    if (Array.isArray(inventory)) {
+      let changed = false;
+
+      // 0. Deduplicar por nombre normado para corregir acumulaciones de duplicaciones de migraciones
+      const seen = new Set();
+      const deduped = [];
+      inventory.forEach(item => {
+        const n = norm(item.name);
+        if (!seen.has(n)) {
+          seen.add(n);
+          deduped.push({ ...item });
+        } else {
+          changed = true;
+          const first = deduped.find(i => norm(i.name) === n);
+          if (first) {
+            first.stock = Number(first.stock || 0) + Number(item.stock || 0);
+          }
+        }
+      });
+
+      // 1. Convertir condimentos antiguos de gramos a kg, o eliminar duplicados si existen
+      let cleanedInventory = deduped.filter(item => {
+        const nameLower = item.name.toLowerCase();
+        if (nameLower.includes('(g)') && (nameLower.includes('cubito') || nameLower.includes('carmencita') || nameLower.includes('color'))) {
+          const hasKgVersion = deduped.some(i => i.name.toLowerCase() === nameLower.replace('(g)', '(kg)'));
+          if (hasKgVersion) {
+            changed = true;
+            return false;
+          }
+        }
+        return true;
+      }).map(item => {
+        const nameLower = item.name.toLowerCase();
+        if (nameLower.includes('(g)') && (nameLower.includes('cubito') || nameLower.includes('carmencita') || nameLower.includes('color'))) {
+          changed = true;
+          return {
+            ...item,
+            name: item.name.replace('(g)', '(kg)'),
+            unit: 'kg',
+            stock: item.stock === 3000 ? 3 : Math.ceil(Number(item.stock || 0) / 1000),
+            goal: 3,
+            gramsPerUnit: 1000
+          };
+        }
+        return item;
+      });
+
+      // 2. Mapear propiedades de mockInventory
+      const updatedInventory = cleanedInventory.map(item => {
+        const defaultItem = mockInventory.find(d => d.name === item.name);
+        if (defaultItem) {
+          const needsStateUpdate = !!defaultItem.isStateAsset !== !!item.isStateAsset;
+          const needsSerialUpdate = item.serialNumber === undefined;
+          if (needsStateUpdate || needsSerialUpdate) {
+            changed = true;
+            return {
+              ...item,
+              isStateAsset: defaultItem.isStateAsset,
+              serialNumber: item.serialNumber !== undefined ? item.serialNumber : (defaultItem.serialNumber || ''),
+            };
+          }
+        }
+        return item;
+      });
+
+      // 3. Añadir ítems faltantes de mockInventory
+      mockInventory.forEach(defaultItem => {
+        if (!updatedInventory.some(i => i.name === defaultItem.name)) {
+          updatedInventory.push(defaultItem);
+          changed = true;
+        }
+      });
+
+      if (changed) {
+        setInventory(updatedInventory);
+      }
+    }
+  }, [inventory, setInventory]);
 
   // ---- Auth (PocketBase con fallback demo) ----
   const [pbAuth, setPbAuth] = useState(() => pbUser());
@@ -606,7 +708,7 @@ export function ArochaProvider({ children }) {
     people: setPeople, medsLog: setMedsLog, activities: setActivities,
     habitability: setHabitability, logbook: setLogbook, shifts: setShifts,
     assets: setAssets, exitPasses: setExitPasses, kits: setKits, recipes: setRecipes,
-    psyRequests: setPsyRequests,
+    psyRequests: setPsyRequests, complaints: setComplaints,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }), []);
 
@@ -621,7 +723,7 @@ export function ArochaProvider({ children }) {
       const current = {
         wallet: transactions, inventory, movements, requirements, planner, plannerLocked,
         people, medsLog, activities, habitability, logbook, shifts, assets, exitPasses, kits,
-        recipes, psyRequests,
+        recipes, psyRequests, complaints,
       };
       for (const name of Object.keys(setterMap)) {
         try {
@@ -682,6 +784,7 @@ export function ArochaProvider({ children }) {
   useDatasetSync(connected, online, 'kits', kits, hydrated, lastRemote, timers, reportSync, setKits);
   useDatasetSync(connected, online, 'recipes', recipes, hydrated, lastRemote, timers, reportSync, setRecipes);
   useDatasetSync(connected, online, 'psyRequests', psyRequests, hydrated, lastRemote, timers, reportSync, setPsyRequests);
+  useDatasetSync(connected, online, 'complaints', complaints, hydrated, lastRemote, timers, reportSync, setComplaints);
 
   // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
@@ -715,8 +818,34 @@ export function ArochaProvider({ children }) {
   }, [setManualRate]);
 
   // ---- Navegacion ----
-  const [view, setView] = useState('dashboard');
-  const navigate = useCallback((v) => { setView(v); window.scrollTo({ top: 0 }); }, []);
+  const [view, setView] = useState(() => {
+    const hash = window.location.hash.replace('#/', '');
+    return hash || 'dashboard';
+  });
+
+  const navigate = useCallback((v) => {
+    setView(v);
+    window.location.hash = `#/${v}`;
+    window.scrollTo({ top: 0 });
+  }, []);
+
+  useEffect(() => {
+    const handleHashChange = () => {
+      const hash = window.location.hash.replace('#/', '');
+      if (hash && hash !== view) {
+        setView(hash);
+      }
+    };
+    window.addEventListener('hashchange', handleHashChange);
+    return () => window.removeEventListener('hashchange', handleHashChange);
+  }, [view]);
+
+  useEffect(() => {
+    const hash = window.location.hash.replace('#/', '');
+    if (!hash && view) {
+      window.history.replaceState(null, '', `#/${view}`);
+    }
+  }, [view]);
 
   // ---- Censo ----
   const addPerson = useCallback((p) => {
@@ -743,7 +872,18 @@ export function ArochaProvider({ children }) {
     const women1250 = active.filter((p) => p.sex === 'Femenino' && p.age >= 12 && p.age <= 50).length;
     const medicalAlerts = active.filter((p) => p.medication && !/^(ninguna|ninguno|no|—|-)?$/i.test(p.medication.trim()));
     const unschooledMinors = active.filter((p) => p.age < 18 && p.schooling === 'Desescolarizado');
-    return { total, presentCount: present.length, kids, toddlers, teens, adults, seniors, female, male, women1250, medicalAlerts, unschooledMinors };
+
+    const totalMinors = active.filter((p) => p.age < 18).length;
+    const uascCount = active.filter((p) => p.age < 18 && p.isUnaccompanied === true).length;
+    const uascPct = totalMinors > 0 ? (uascCount / totalMinors) * 100 : 0;
+
+    const fhhCount = active.filter((p) => p.sex === 'Femenino' && p.isFhh === true).length;
+    const fhhPct = female > 0 ? (fhhCount / female) * 100 : 0;
+
+    return {
+      total, presentCount: present.length, kids, toddlers, teens, adults, seniors, female, male, women1250,
+      medicalAlerts, unschooledMinors, uascCount, uascPct, fhhCount, fhhPct
+    };
   }, [people]);
 
   // ---- Toma de medicamentos (anti doble dosis) ----
@@ -769,7 +909,9 @@ export function ArochaProvider({ children }) {
 
   const treasury = useMemo(() => {
     const inventoryValue = inventory.reduce((s, i) => s + Number(i.stock || 0) * Number(i.unitCost || 0), 0);
-    const deficitCost = inventory.reduce((s, i) => s + Math.max(0, Number(i.goal || 0) - Number(i.stock || 0)) * Number(i.unitCost || 0), 0);
+    const deficitCost = inventory
+      .filter((i) => !i.isStateAsset)
+      .reduce((s, i) => s + Math.max(0, Number(i.goal || 0) - Number(i.stock || 0)) * Number(i.unitCost || 0), 0);
     const rate = rates?.rate || 0;
     const totalUsdEquivalent = wallet.usd + (rate > 0 ? wallet.bs / rate : 0);
     const donationGap = Math.max(0, deficitCost - Math.max(0, totalUsdEquivalent));
@@ -861,7 +1003,17 @@ export function ArochaProvider({ children }) {
       const recipe = recipes.find((r) => r.id === cell.recipeId);
       if (!recipe) return;
       recipe.ingredients.forEach((ing) => {
-        gramsNeeded[ing.name] = (gramsNeeded[ing.name] || 0) + ing.grams * totalPeople;
+        let perPersonGrams = ing.grams;
+        const n = norm(ing.name);
+        if (n.includes('carmencita') || n.includes('color') || n.includes('cubito') || n.includes('sal')) {
+          if (perPersonGrams > 5) {
+            perPersonGrams = perPersonGrams / totalPeople;
+          }
+          if (perPersonGrams > 2) {
+            perPersonGrams = 2;
+          }
+        }
+        gramsNeeded[ing.name] = (gramsNeeded[ing.name] || 0) + perPersonGrams * totalPeople;
       });
     });
     return Object.entries(gramsNeeded).map(([name, grams]) => {
@@ -996,16 +1148,22 @@ export function ArochaProvider({ children }) {
         gramsPerPersonPerMeal = recipeData.total / recipeData.count;
       }
 
-      // Si el ítem no aparece en ninguna receta, estimar
-      if (gramsPerPersonPerMeal === 0) {
-        const n = norm(item.name);
+      const n = norm(item.name);
+      if (n.includes('carmencita') || n.includes('color') || n.includes('cubito') || n.includes('sal')) {
+        if (gramsPerPersonPerMeal > 5) {
+          gramsPerPersonPerMeal = gramsPerPersonPerMeal / ppl;
+        }
+        if (gramsPerPersonPerMeal > 2 || gramsPerPersonPerMeal === 0) {
+          gramsPerPersonPerMeal = 1.5;
+        }
+      } else if (gramsPerPersonPerMeal === 0) {
         if (n.includes('pollo') || n.includes('carne') || n.includes('queso') || n.includes('jamon') || n.includes('mortadela')) {
           gramsPerPersonPerMeal = 80;
         } else if (item.category === 'Hortalizas y Verduras' || n.includes('yuca') || n.includes('name') || n.includes('ocumo') || n.includes('papa')) {
           gramsPerPersonPerMeal = 40;
-        } else if (n.includes('lenteja') || n.includes('arroz') || n.includes('pasta') || n.includes('harina') || n.includes('leche') || n.includes('azucar') || n.includes('cafe') || n.includes('mantequilla')) {
+        } else if (n.includes('lenteja') || n.includes('arroz') || (n.includes('pasta') && !n.includes('tomate')) || n.includes('harina') || n.includes('leche') || n.includes('azucar') || n.includes('cafe') || n.includes('mantequilla')) {
           gramsPerPersonPerMeal = 60;
-        } else if (n.includes('salsa') || n.includes('vinagre') || n.includes('aceite')) {
+        } else if (n.includes('salsa') || n.includes('vinagre') || n.includes('aceite') || n.includes('tomate')) {
           gramsPerPersonPerMeal = 10;
         } else if (n.includes('refresco') || n.includes('agua') || n.includes('bebida') || n.includes('konga')) {
           gramsPerPersonPerMeal = 200;
@@ -1017,13 +1175,12 @@ export function ArochaProvider({ children }) {
       // Consumo diario total = gramos/persona/comida × personas × comidas/día
       // Pero no todos los ítems se usan en TODAS las comidas. Ajustamos:
       let mealsUsedPerDay = 1;
-      const n = norm(item.name);
-      if (n.includes('arroz') || n.includes('harina') || n.includes('pasta')) mealsUsedPerDay = 2;
+      if (n.includes('arroz') || n.includes('harina') || (n.includes('pasta') && !n.includes('tomate'))) mealsUsedPerDay = 2;
       else if (n.includes('cafe') || n.includes('azucar') || n.includes('leche')) mealsUsedPerDay = 2;
       else if (n.includes('sal') || n.includes('aceite')) mealsUsedPerDay = 2;
       else if (n.includes('pollo') || n.includes('carne') || n.includes('queso') || n.includes('jamon') || n.includes('mortadela')) mealsUsedPerDay = 1;
       else if (item.category === 'Hortalizas y Verduras') mealsUsedPerDay = 1.5;
-      else if (n.includes('salsa') || n.includes('vinagre')) mealsUsedPerDay = 1;
+      else if (n.includes('salsa') || n.includes('vinagre') || n.includes('tomate')) mealsUsedPerDay = 1;
       else if (n.includes('refresco') || n.includes('konga') || n.includes('bebida')) mealsUsedPerDay = 2;
       else if (n.includes('agua')) mealsUsedPerDay = 3;
       else mealsUsedPerDay = 1.5;
@@ -1076,6 +1233,89 @@ export function ArochaProvider({ children }) {
   const deletePsyRequest = useCallback((id) => {
     setPsyRequests((prev) => prev.filter((r) => r.id !== id));
   }, [setPsyRequests]);
+
+  const sendEmail = useCallback(async (to, subject, html) => {
+    try {
+      const response = await fetch('/api/arocha/send-email', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: pb.authStore.token || '',
+        },
+        body: JSON.stringify({ to, subject, html }),
+      });
+      return await response.json();
+    } catch (e) {
+      console.error('Error sending email:', e);
+      return { ok: false, error: e.message };
+    }
+  }, []);
+
+  const addComplaint = useCallback((comp) => {
+    setComplaints((prev) => [
+      {
+        ...comp,
+        id: `c${Date.now()}`,
+        createdAt: new Date().toISOString(),
+        status: 'Pendiente',
+        resolutionNotes: ''
+      },
+      ...prev
+    ]);
+
+    // Enviar notificación por correo de forma asíncrona (Resend)
+    sendEmail(
+      OWNER_EMAIL,
+      `⚠️ Nueva incidencia/sugerencia: [${comp.category}]`,
+      `<p>Se ha registrado una nueva incidencia en el Buzón de Atención del refugio:</p>
+       <ul>
+         <li><b>Categoría:</b> ${comp.category}</li>
+         <li><b>Urgencia:</b> ${comp.urgency}</li>
+         <li><b>Autor:</b> ${comp.authorName}</li>
+       </ul>
+       <p><b>Descripción:</b></p>
+       <p style="padding: 10px; background: #f4f7f6; border-left: 4px solid var(--accent);">${comp.description}</p>
+       <p><a href="https://arocha.vercel.app">Inicia sesión en la plataforma</a> para revisar e iniciar la gestión.</p>`
+    ).catch(e => console.error("Error al enviar notificación de queja:", e));
+  }, [setComplaints, sendEmail]);
+
+  const updateComplaintStatus = useCallback((id, status, notes = '') => {
+    let resolvedItem = null;
+    setComplaints((prev) => {
+      return prev.map((c) => {
+        if (c.id === id) {
+          resolvedItem = {
+            ...c,
+            status,
+            resolutionNotes: status === 'Resuelta' ? notes : c.resolutionNotes
+          };
+          return resolvedItem;
+        }
+        return c;
+      });
+    });
+
+    if (status === 'Resuelta' && resolvedItem) {
+      // Enviar notificación de resolución
+      sendEmail(
+        OWNER_EMAIL,
+        `✅ Incidencia resuelta: [${resolvedItem.category}]`,
+        `<p>La incidencia en el Buzón de Atención ha sido marcada como resuelta:</p>
+         <ul>
+           <li><b>Autor:</b> ${resolvedItem.authorName}</li>
+           <li><b>Categoría:</b> ${resolvedItem.category}</li>
+         </ul>
+         <p><b>Reporte original:</b></p>
+         <p style="padding: 10px; background: #f4f7f6; border-left: 4px solid #ef3346;">${resolvedItem.description}</p>
+         <p><b>Notas de resolución:</b></p>
+         <p style="padding: 10px; background: #e6f7f0; border-left: 4px solid #15926b;">${notes}</p>`
+      ).catch(e => console.error("Error al enviar notificación de resolución:", e));
+    }
+  }, [setComplaints, sendEmail]);
+
+  const deleteComplaint = useCallback((id) => {
+    setComplaints((prev) => prev.filter((c) => c.id !== id));
+  }, [setComplaints]);
 
   // ---- Vencimientos ----
   const expiringItems = useMemo(() => {
@@ -1263,12 +1503,51 @@ export function ArochaProvider({ children }) {
   }, [setActivities, setInventory]);
 
   // ---- Kits de entrega familiar ----
-  const registerKit = useCallback(({ personId, description }) => {
+  // ---- Kits de entrega familiar / Entregas ----
+  const registerKit = useCallback(({ personId, description, items }) => {
+    if (Array.isArray(items) && items.length > 0) {
+      setInventory((prevInv) => {
+        return prevInv.map((invItem) => {
+          const matched = items.find((itm) => itm.itemId === invItem.id);
+          if (matched) {
+            return {
+              ...invItem,
+              stock: Math.max(0, Number(invItem.stock) - Number(matched.qty))
+            };
+          }
+          return invItem;
+        });
+      });
+
+      setMovements((prevMovements) => {
+        const newMoves = items.map((itm) => {
+          const matchedItem = inventory.find((i) => i.id === itm.itemId) || { name: itm.name };
+          return {
+            id: `m${Date.now()}-${itm.itemId}`,
+            orgId: ORG.id,
+            itemId: itm.itemId,
+            itemName: matchedItem.name,
+            type: 'Salida',
+            qty: Number(itm.qty) || 0,
+            concept: `Entrega a damnificado`,
+            by: user?.displayName || user?.email || 'coordinador',
+            date: nowLabel(),
+          };
+        });
+        return [...newMoves, ...prevMovements];
+      });
+    }
+
     setKits((prev) => [{
-      id: `k${Date.now()}`, orgId: ORG.id, personId, description,
-      date: nowLabel(), by: user?.displayName || user?.email || '',
+      id: `k${Date.now()}`,
+      orgId: ORG.id,
+      personId,
+      description: description || (items || []).map((i) => `${i.name} x${i.qty}`).join(', '),
+      items: items || [],
+      date: nowLabel(),
+      by: user?.displayName || user?.email || '',
     }, ...prev]);
-  }, [setKits, user]);
+  }, [setKits, setInventory, setMovements, inventory, user]);
 
   // ---- Reporte WhatsApp ----
   const buildWhatsAppReport = useCallback(() => {
@@ -1353,6 +1632,7 @@ export function ArochaProvider({ children }) {
     activities, addActivity, updateActivity, deleteActivity, consumeActivityMaterials, markAttendance, pendingExitAlerts,
     kits, registerKit,
     psyRequests, addPsyRequest, updatePsyRequest, deletePsyRequest,
+    complaints, addComplaint, updateComplaintStatus, deleteComplaint, sendEmail,
     stats,
   };
 

@@ -2,24 +2,39 @@ import { useArocha } from '../context/ArochaContext';
 
 export const NAV_ITEMS = [
   { id: 'dashboard', label: 'Tablero', ico: '📊' },
-  { id: 'census', label: 'Censo', ico: '🧑‍🤝‍🧑' },
+  { id: 'census', label: 'Personas Protegidas', ico: '🧑‍🤝‍🧑' },
   { id: 'wallet', label: 'Billetera', ico: '💰' },
   { id: 'requirements', label: 'Requerim.', ico: '📋' },
-  { id: 'inventory', label: 'Inventario', ico: '📦' },
-  { id: 'fiscalizacion', label: 'Fiscalización', ico: '🏛️' },
+  { id: 'inventory', label: 'Recursos', ico: '📦' },
+  { id: 'deliveries', label: 'Entregas', ico: '🎁' },
+  { id: 'fiscalizacion', label: 'Bienes', ico: '🏛️' },
   { id: 'planner', label: 'Alimentos', ico: '🍽️' },
+  { id: 'requisitions', label: 'Despachos', ico: '🚚' },
   { id: 'habitability', label: 'Colegio', ico: '🏫' },
   { id: 'logbook', label: 'Novedades', ico: '📓' },
   { id: 'shifts', label: 'Guardias', ico: '🗓️' },
-  { id: 'psicologia', label: 'Psicología', ico: '🧠' },
+  { id: 'psicologia', label: 'Apoyo', ico: '🧠' },
   { id: 'activities', label: 'Recreación', ico: '🎨' },
+  { id: 'complaints', label: 'Buzón', ico: '📬' },
   { id: 'audit', label: 'Auditoría', ico: '🧾' },
 ];
 
 export default function Sidebar() {
   const { view, navigate, user, logout, role, canManageRoles, connected, online, syncState, syncMessage } = useArocha();
-  const roleLabel = { admin: '👑 Administrador', collaborator: '✏️ Colaborador', regular: '👁 Regular' }[role];
-  const items = canManageRoles ? [...NAV_ITEMS, { id: 'roles', label: 'Personal', ico: '🔑' }] : NAV_ITEMS;
+  const roleLabel = { admin: '👑 Administrador', collaborator: '✏️ Colaborador', regular: '👁️ Regular' }[role];
+  let items = canManageRoles ? [...NAV_ITEMS, { id: 'roles', label: 'Personal', ico: '🔑' }] : NAV_ITEMS;
+  if (role === 'regular') {
+    items = items.filter((item) => ['census', 'requirements', 'inventory', 'shifts', 'complaints', 'requisitions'].includes(item.id));
+  }
+
+  const getFullLabel = (item) => {
+    if (item.id === 'requirements') return 'Necesidades Prioritarias';
+    if (item.id === 'inventory') return 'Recursos Disponibles';
+    if (item.id === 'fiscalizacion') return 'Bienes de la Comunidad';
+    if (item.id === 'psicologia') return 'Apoyo Emocional Activo';
+    if (item.id === 'requisitions') return 'Plan de Despachos';
+    return item.label;
+  };
 
   let syncLabel = '⚪ Local';
   if (connected) {
@@ -44,7 +59,7 @@ export default function Sidebar() {
         <nav className="side-nav">
           {items.map((item) => (
             <button key={item.id} className={`side-link ${view === item.id ? 'active' : ''}`} onClick={() => navigate(item.id)}>
-              <span className="ico">{item.ico}</span> {item.id === 'requirements' ? 'Requerimientos' : item.label}
+              <span className="ico">{item.ico}</span> {getFullLabel(item)}
             </button>
           ))}
         </nav>
@@ -66,6 +81,9 @@ export default function Sidebar() {
             <span className="ico">{item.ico}</span>{item.label}
           </button>
         ))}
+        <button onClick={logout} style={{ color: 'var(--critical)' }}>
+          <span className="ico">🚪</span>Salir
+        </button>
       </div>
     </>
   );

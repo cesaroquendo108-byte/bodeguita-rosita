@@ -53,7 +53,7 @@ export default function Requirements() {
     <>
       <div className="page-head">
         <div>
-          <h1 className="page-title">📋 Requerimientos Logísticos</h1>
+          <h1 className="page-title">📋 Necesidades Prioritarias</h1>
           <p className="page-sub">Insumos pendientes de compra o donación · Municipio Sucre.</p>
         </div>
         {can('add') && <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); }}>
