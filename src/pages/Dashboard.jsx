@@ -3,7 +3,7 @@ import { useArocha } from '../context/ArochaContext';
 import { CATEGORIES } from '../data/mockData';
 
 export default function Dashboard() {
-  const { org, stats, inventory, requirements, planner, demographics, navigate, role, rates, expiringItems, buildWhatsAppReport, recipes } = useArocha();
+  const { org, stats, inventory, requirements, planner, demographics, navigate, role, rates, expiringItems, buildWhatsAppReport, recipes, treasury } = useArocha();
   const [copied, setCopied] = useState(false);
 
   const lowItems = inventory.filter((i) => Number(i.stock) < Number(i.goal) * 0.25);
@@ -79,10 +79,15 @@ export default function Dashboard() {
           <span className="ico">💰</span>
           <div className={`num ${stats.walletUsd < 0 ? 'neg' : ''}`}>${stats.walletUsd.toFixed(2)}</div>
           <div className="lbl">Saldo de Billetera (USD)</div>
-          <div className="extra">
-            {stats.donationGap > 0
-              ? <span style={{ color: 'var(--critical)' }}>déficit de donación: ${stats.donationGap.toFixed(2)}</span>
-              : 'déficit de insumos cubierto ✓'}
+          <div className="extra" style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+            <span>
+              {stats.donationGap > 0
+                ? <span style={{ color: 'var(--critical)' }}>déficit de donación: ${stats.donationGap.toFixed(2)}</span>
+                : 'déficit de insumos cubierto ✓'}
+            </span>
+            <span style={{ fontSize: '0.72rem', color: 'var(--text-3)' }}>
+              Costo Per Cápita: ${treasury.budgetPerCapita.toFixed(2)} / mes
+            </span>
           </div>
         </div>
         <div className="stat-card" onClick={() => navigate('inventory')} style={{ cursor: 'pointer' }}>

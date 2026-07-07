@@ -976,34 +976,47 @@ export function ArochaProvider({ children }) {
       'Salsas', 'Bebidas', 'Agua', 'Comida preparada', 'Medicinas', 'Insumos médicos',
       'Higiene', 'Limpieza', 'Químicos y Detergentes', 'Bebés', 'Energía/Gas'
     ];
+    
+    // Filtro reutilizable para excluir activos durables
+    const isConsumable = (i) => {
+      if (i.isStateAsset) return false;
+      if (!consumableCategories.includes(i.category)) return false;
+      
+      const nameLower = i.name.toLowerCase();
+      if (
+        nameLower.includes('lampara') ||
+        nameLower.includes('tobo') ||
+        nameLower.includes('escoba') ||
+        nameLower.includes('coleto') ||
+        nameLower.includes('contenedor') ||
+        nameLower.includes('pipote') ||
+        i.category === 'Iluminación' ||
+        i.category === 'Contenedores y Desechos'
+      ) {
+        return false;
+      }
+      return true;
+    };
+
     const inventoryValue = inventoryWithPrices.reduce((s, i) => s + Number(i.stock || 0) * Number(i.unitCost || 0), 0);
+    
     const deficitCost = inventoryWithPrices
-      .filter((i) => {
-        if (i.isStateAsset) return false;
-        if (!consumableCategories.includes(i.category)) return false;
-        
-        // Excluir artículos durables específicos de compras recurrentes (incluyendo coletos)
-        const nameLower = i.name.toLowerCase();
-        if (
-          nameLower.includes('lampara') ||
-          nameLower.includes('tobo') ||
-          nameLower.includes('escoba') ||
-          nameLower.includes('coleto') ||
-          nameLower.includes('contenedor') ||
-          nameLower.includes('pipote') ||
-          i.category === 'Iluminación' ||
-          i.category === 'Contenedores y Desechos'
-        ) {
-          return false;
-        }
-        return true;
-      })
+      .filter(isConsumable)
       .reduce((s, i) => s + Math.max(0, Number(i.goal || 0) - Number(i.stock || 0)) * Number(i.unitCost || 0), 0);
+
+    const monthlyCost = inventoryWithPrices
+      .filter(isConsumable)
+      .reduce((s, i) => s + Number(i.goal || 0) * Number(i.unitCost || 0), 0);
+
+    const N = (demographics && demographics.total > 0) ? demographics.total : 100;
+    const budgetPerCapita = monthlyCost / N;
+
     const rate = rates?.rate || 0;
     const totalUsdEquivalent = wallet.usd + (rate > 0 ? wallet.bs / rate : 0);
     const donationGap = Math.max(0, deficitCost - Math.max(0, totalUsdEquivalent));
-    return { inventoryValue, deficitCost, donationGap, totalUsdEquivalent };
-  }, [inventoryWithPrices, wallet, rates]);
+    
+    return { inventoryValue, deficitCost, donationGap, totalUsdEquivalent, monthlyCost, budgetPerCapita };
+  }, [inventoryWithPrices, wallet, rates, demographics]);
 
   const addTransaction = useCallback((tx) => {
     setTransactions((prev) => [
