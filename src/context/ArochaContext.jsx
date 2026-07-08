@@ -397,7 +397,7 @@ function useDatasetSync(connected, online, name, value, hydrated, lastRemote, ti
 export function ArochaProvider({ children }) {
   // ---- Datos (cache local SIEMPRE; PocketBase cuando hay sesion real) ----
   const [transactions, setTransactions] = useLocalStorage('arocha2_wallet', mockTransactions);
-  const [inventory, setInventory] = useLocalStorage('arocha4_inventory', mockInventory);
+  const [inventory, setInventory] = useLocalStorage('arocha5_inventory', mockInventory);
   const [movements, setMovements] = useLocalStorage('arocha2_movements', []);
   const [requirements, setRequirements] = useLocalStorage('arocha2_requirements', mockRequirements);
   const [planner, setPlanner] = useLocalStorage('arocha2_planner', mockPlanner);
@@ -955,13 +955,13 @@ export function ArochaProvider({ children }) {
 
         // --- Mapeos especiales para nombres modificados ---
         if (!matchedPriceItem) {
-          if (itemNameNorm === 'harina de maiz (bulto)') {
-            matchedPriceItem = refugePrices.find(p => norm(p.item_name) === 'harina pan (bulto)') 
-                              || refugePrices.find(p => norm(p.item_name) === 'harina juana (bulto)');
+          if (itemNameNorm === 'harina de maiz bulto') {
+            matchedPriceItem = refugePrices.find(p => norm(p.item_name) === 'harina pan bulto' 
+                              || norm(p.item_name) === 'harina juana bulto');
           }
-          else if (itemNameNorm === 'harina juana (paquete 1kg)') {
-            const bultoPrice = refugePrices.find(p => norm(p.item_name) === 'harina juana (bulto)')
-                              || refugePrices.find(p => norm(p.item_name) === 'harina pan (bulto)');
+          else if (itemNameNorm === 'harina juana paquete 1kg') {
+            const bultoPrice = refugePrices.find(p => norm(p.item_name) === 'harina juana bulto'
+                              || norm(p.item_name) === 'harina pan bulto');
             if (bultoPrice) {
               matchedPriceItem = {
                 price_usd: Number((bultoPrice.price_usd / 20).toFixed(2)),
@@ -970,8 +970,8 @@ export function ArochaProvider({ children }) {
               };
             }
           }
-          else if (itemNameNorm === 'arroz (paquete 1kg)') {
-            const bultoPrice = refugePrices.find(p => norm(p.item_name) === 'arroz (bulto)');
+          else if (itemNameNorm === 'arroz paquete 1kg') {
+            const bultoPrice = refugePrices.find(p => norm(p.item_name) === 'arroz bulto');
             if (bultoPrice) {
               matchedPriceItem = {
                 price_usd: Number((bultoPrice.price_usd / 24).toFixed(2)),
@@ -979,6 +979,25 @@ export function ArochaProvider({ children }) {
                 is_fallback: bultoPrice.is_fallback
               };
             }
+          }
+          // --- Mapeos manuales para alimentos sin coincidencia exacta en scraper ---
+          else if (itemNameNorm === 'pollo picado bolsa') {
+            matchedPriceItem = { price_usd: 9.46, matched_on: 'manual_fallback', is_fallback: true };
+          }
+          else if (itemNameNorm === 'queso duro caja') {
+            matchedPriceItem = { price_usd: 65.00, matched_on: 'manual_fallback', is_fallback: true };
+          }
+          else if (itemNameNorm === 'calabacin cesta') {
+            matchedPriceItem = { price_usd: 25.00, matched_on: 'manual_fallback', is_fallback: true };
+          }
+          else if (itemNameNorm === 'cilantro kg') {
+            matchedPriceItem = { price_usd: 3.50, matched_on: 'manual_fallback', is_fallback: true };
+          }
+          else if (itemNameNorm === 'pulpa de fruta kg') {
+            matchedPriceItem = { price_usd: 4.50, matched_on: 'manual_fallback', is_fallback: true };
+          }
+          else if (itemNameNorm === 'name kg') {
+            matchedPriceItem = { price_usd: 2.50, matched_on: 'manual_fallback', is_fallback: true };
           }
         }
 
@@ -1011,9 +1030,23 @@ export function ArochaProvider({ children }) {
         nameLower.includes('lampara') ||
         nameLower.includes('tobo') ||
         nameLower.includes('escoba') ||
+        nameLower.includes('cepillo') ||
+        nameLower.includes('haragan') ||
+        nameLower.includes('haragán') ||
+        nameLower.includes('mopa') ||
+        nameLower.includes('pala') ||
+        nameLower.includes('palo') ||
+        nameLower.includes('vaso') ||
         nameLower.includes('coleto') ||
         nameLower.includes('contenedor') ||
         nameLower.includes('pipote') ||
+        nameLower.includes('cubierto') ||
+        nameLower.includes('tenedor') ||
+        nameLower.includes('cuchillo') ||
+        nameLower.includes('cucharilla') ||
+        nameLower.includes('banera') ||
+        nameLower.includes('bañera') ||
+        nameLower.includes('tabla') ||
         i.category === 'Iluminación' ||
         i.category === 'Contenedores y Desechos'
       ) {
@@ -1324,6 +1357,28 @@ export function ArochaProvider({ children }) {
     const tokEq = (a, b) => a === b || (a.length >= 6 && b.length >= 6 && a.slice(0, 6) === b.slice(0, 6));
     const foodItems = inventory.filter((i) => ['Alimentos', 'Proteínas y Lácteos', 'Hortalizas y Verduras', 'Víveres Secos', 'Salsas', 'Bebidas', 'Agua', 'Comida preparada'].includes(i.category));
     const matchItem = (ingName) => {
+      const nLower = ingName.toLowerCase();
+      if (nLower.includes('pollo') || nLower.includes('gallina') || nLower.includes('pechuga') || nLower.includes('muslo') || nLower.includes('alitas')) {
+        const found = foodItems.find(it => it.name.toLowerCase().includes('pollo picado'));
+        if (found) return found;
+      }
+      if (nLower.includes('queso')) {
+        if (nLower.includes('mozzarella')) {
+          const found = foodItems.find(it => it.name.toLowerCase().includes('mozzarella'));
+          if (found) return found;
+        }
+        if (nLower.includes('amarillo')) {
+          const found = foodItems.find(it => it.name.toLowerCase().includes('amarillo'));
+          if (found) return found;
+        }
+        const found = foodItems.find(it => it.name.toLowerCase().includes('queso duro'));
+        if (found) return found;
+      }
+      if (nLower.includes('mantequilla') || nLower.includes('margarina') || nLower.includes('manteca')) {
+        const found = foodItems.find(it => it.name.toLowerCase().includes('mantequilla'));
+        if (found) return found;
+      }
+
       const ti = toks(ingName);
       let best = null, bs = 0;
       for (const it of foodItems) {

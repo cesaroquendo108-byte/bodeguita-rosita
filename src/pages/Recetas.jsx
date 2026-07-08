@@ -4,6 +4,7 @@ import { useLocalStorage } from '../hooks/useLocalStorage';
 import pb from '../pocketbase';
 
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9 ]/g, ' ').replace(/\s+/g, ' ').trim();
+const isCarb = (name) => /(arroz|pasta|platano|yuca|pan|maiz|harina|caraota|lenteja|grano)/.test(norm(name));
 const fmt = (n) => Number(n || 0).toLocaleString('es-VE', { maximumFractionDigits: 0 });
 const usd = (n) => '$' + Number(n || 0).toLocaleString('es-VE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const vizColor = (lvl) => (lvl === 'Alta' ? 'var(--low)' : lvl === 'Baja' ? 'var(--critical)' : 'var(--medium)');
@@ -32,6 +33,7 @@ export default function Recetas() {
   const [mermaAI, setMermaAI] = useLocalStorage('arocha2_merma_ai', {}); // norm -> factor
   const [aiBusy, setAiBusy] = useState(false);
   const [aiMsg, setAiMsg] = useState('');
+  const [optCarbs, setOptCarbs] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -93,19 +95,20 @@ export default function Recetas() {
   const costPerPortion = (r) => r ? (recipeCosts.get(r.id) || 0) : 0;
 
   // Explosión recursiva: acumula ingredientes base (resolviendo sub-recetas)
-  const explode = (recipeId, scale, acc, seen) => {
+  const explode = (recipeId, scale, acc, seen, carbMult = 1.0) => {
     const r = recById.get(recipeId);
     if (!r || seen.has(recipeId)) return;
     const seen2 = new Set(seen); seen2.add(recipeId);
     for (const ing of (r.ingredients || [])) {
-      const grams = (Number(ing.netRawGrams) || 0) * scale;
+      const mult = isCarb(ing.name) ? carbMult : 1.0;
+      const grams = (Number(ing.netRawGrams) || 0) * scale * mult;
       if (ing.isSubRecipe && ing.subRecipeId && recById.has(ing.subRecipeId)) {
         const sub = recById.get(ing.subRecipeId);
-        explode(ing.subRecipeId, grams / (sub.totals?.yieldGrams || 1000), acc, seen2);
+        explode(ing.subRecipeId, grams / (sub.totals?.yieldGrams || 1000), acc, seen2, carbMult);
       } else {
         const key = ing.name.trim();
         const e = acc.get(key) || { name: key, grams: 0, cost: 0 };
-        e.grams += grams; e.cost += (Number(ing.cost) || 0) * scale;
+        e.grams += grams; e.cost += (Number(ing.cost) || 0) * scale * mult;
         acc.set(key, e);
       }
     }
@@ -118,17 +121,62 @@ export default function Recetas() {
 
   // Requisición consolidada del menú (para N comensales)
   const menuReq = useMemo(() => {
-    const acc = new Map();
-    let kcal = 0, prot = 0, platos = 0;
+    let baseKcal = 0;
+    let baseCarbKcal = 0;
+    
     for (const m of menu) {
       const r = recById.get(m.recipeId);
       if (!r) continue;
       const scale = (m.veces || 1) * comensales / Math.max(1, r.portions || 1);
-      explode(m.recipeId, scale, acc, new Set());
-      kcal += (Number(r.totals?.kcalTotal) || 0) * scale;
-      prot += (Number(r.totals?.proteinPerPortion) || 0) * Math.max(1, r.portions || 1) * scale;
+      const rKcal = Number(r.totals?.kcalTotal) || ((Number(r.totals?.kcalPerPortion) || 0) * (r.portions || 1));
+      baseKcal += rKcal * scale;
+      for (const ing of (r.ingredients || [])) {
+        if (isCarb(ing.name)) {
+          const ingKcal = Number(ing.nutritional?.kcal) || 0;
+          baseCarbKcal += ingKcal * scale;
+        }
+      }
+    }
+
+    const kcalPerPerson = baseKcal / Math.max(1, comensales);
+    const deficit = Math.max(0, 2000 - kcalPerPerson);
+    const carbKcalPerPerson = baseCarbKcal / Math.max(1, comensales);
+    
+    let carbMultiplier = 1.0;
+    if (deficit > 0 && carbKcalPerPerson > 0) {
+      carbMultiplier = (carbKcalPerPerson + deficit) / carbKcalPerPerson;
+      if (carbMultiplier > 2.5) carbMultiplier = 2.5;
+    }
+
+    const activeMult = optCarbs ? carbMultiplier : 1.0;
+    const acc = new Map();
+    let kcal = 0, prot = 0, platos = 0;
+    
+    for (const m of menu) {
+      const r = recById.get(m.recipeId);
+      if (!r) continue;
+      const scale = (m.veces || 1) * comensales / Math.max(1, r.portions || 1);
+      explode(m.recipeId, scale, acc, new Set(), activeMult);
+      
+      let addedKcal = 0;
+      let addedProt = 0;
+      for (const ing of (r.ingredients || [])) {
+        if (isCarb(ing.name)) {
+          const ingKcal = Number(ing.nutritional?.kcal) || 0;
+          const ingProt = Number(ing.nutritional?.proteinGrams) || 0;
+          addedKcal += ingKcal * (activeMult - 1.0);
+          addedProt += ingProt * (activeMult - 1.0);
+        }
+      }
+      
+      const rKcal = Number(r.totals?.kcalTotal) || ((Number(r.totals?.kcalPerPortion) || 0) * (r.portions || 1));
+      const rProt = (Number(r.totals?.proteinPerPortion) || 0) * Math.max(1, r.portions || 1);
+      
+      kcal += (rKcal + addedKcal) * scale;
+      prot += (rProt + addedProt) * scale;
       platos += (m.veces || 1) * comensales;
     }
+    
     const groups = {}; let totalCost = 0, missingFactor = [];
     for (const e of acc.values()) {
       const cf = corrFactor(e.name);
@@ -139,8 +187,20 @@ export default function Recetas() {
       totalCost += e.cost;
       if (!hasFactor(e.name)) missingFactor.push(e.name);
     }
-    return { groups, totalCost, kcal, prot, platos, missingFactor, ingredientCount: acc.size };
-  }, [menu, comensales, recetario, catalog, mermaAI, inventory]); // eslint-disable-line react-hooks/exhaustive-deps
+    
+    return { 
+      groups, 
+      totalCost, 
+      kcal, 
+      prot, 
+      platos, 
+      missingFactor, 
+      ingredientCount: acc.size,
+      carbMultiplier,
+      deficit,
+      originalKcal: baseKcal
+    };
+  }, [menu, comensales, recetario, catalog, mermaAI, inventory, optCarbs]);
 
   const addToMenu = (id) => setMenu((prev) => prev.some((m) => m.recipeId === id) ? prev : [...prev, { recipeId: id, veces: 1 }]);
   const setVeces = (id, v) => setMenu((prev) => prev.map((m) => m.recipeId === id ? { ...m, veces: Math.max(1, Number(v) || 1) } : m));
@@ -239,6 +299,49 @@ export default function Recetas() {
 
           {menu.length > 0 && (
             <>
+              {/* Recomendación de Carbohidratos para cerrar la brecha calórica */}
+              {menuReq.deficit > 0 && (
+                <div className="panel alert-panel no-print" style={{
+                  background: optCarbs ? 'var(--low-bg)' : 'var(--medium-bg)',
+                  borderLeft: `5px solid ${optCarbs ? 'var(--low)' : 'var(--medium)'}`,
+                  borderRadius: 12,
+                  padding: 16,
+                  marginBottom: 16,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 16
+                }}>
+                  <div style={{ flex: 1 }}>
+                    <h4 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: 6, color: optCarbs ? 'var(--low)' : 'var(--medium)' }}>
+                      <span>💡</span> {optCarbs ? 'Optimización de Acompañantes Activa' : 'Brecha Calórica Detectada'}
+                    </h4>
+                    <p style={{ margin: '6px 0 0 0', fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: '1.3' }}>
+                      {optCarbs 
+                        ? `Se ha aplicado un multiplicador de x${menuReq.carbMultiplier.toFixed(2)} a los acompañantes (arroz, pasta, plátano, etc.) aumentando las calorías a ${fmt(menuReq.kcal / comensales)} kcal/persona por un costo extra mínimo.`
+                        : `La proteína cubre el ${Math.round(menuReq.prot / comensales / 55 * 100)}% de la meta, pero la energía solo cubre el ${Math.round(menuReq.originalKcal / comensales / 2000 * 100)}% (${fmt(menuReq.originalKcal / comensales)} de 2.000 kcal). Puedes agrandar los acompañantes económicos para cerrar la brecha de forma barata.`
+                      }
+                    </p>
+                  </div>
+                  <button 
+                    className="btn-primary" 
+                    style={{ 
+                      background: optCarbs ? 'var(--low)' : 'var(--medium)', 
+                      color: '#fff',
+                      border: 'none', 
+                      borderRadius: 8, 
+                      padding: '8px 16px',
+                      fontSize: '0.85rem',
+                      fontWeight: 600,
+                      cursor: 'pointer'
+                    }}
+                    onClick={() => setOptCarbs(!optCarbs)}
+                  >
+                    {optCarbs ? 'Restablecer Porciones' : 'Optimizar Acompañantes'}
+                  </button>
+                </div>
+              )}
+
               {/* Mediciones de cocina */}
               <div className="stats-grid no-print">
                 <div className="stat-card"><span className="ico">💵</span><div className="num">{usd(menuReq.totalCost)}</div><div className="lbl">Costo total del menú</div><div className="extra">para {comensales} comensales</div></div>
