@@ -521,27 +521,44 @@ export default function Requisitions() {
                 <tr><th>Día</th><th>Semana</th><th>Día de Semana</th><th>Desayuno</th><th>Almuerzo</th><th>Cena</th><th>Bebida Acompañante</th></tr>
               </thead>
               <tbody>
-                {MENU_30_DAYS.map((d) => {
-                  const getRecipeName = (id) => {
-                    if (!id) return '';
-                    if (Array.isArray(id)) {
-                      return id.map(rId => recipes.find(r => r.id === rId)?.name || rId).join(' + ');
-                    }
-                    return recipes.find(r => r.id === id)?.name || id;
-                  };
-
-                  return (
-                    <tr key={d.day} style={d.week % 2 === 0 ? { background: 'var(--card-2)' } : {}}>
+                {kitchenPlan30?.days ? (
+                  kitchenPlan30.days.map((d) => (
+                    <tr key={d.day} style={Math.floor((d.day - 1) / 7) % 2 === 1 ? { background: 'var(--card-2)' } : {}}>
                       <td style={{ fontWeight: 700 }}>Día {d.day}</td>
-                      <td>Semana {d.week === 5 ? 'Cierre' : d.week}</td>
-                      <td>{d.name}</td>
-                      <td>🍳 {getRecipeName(d.meals.breakfast)}</td>
-                      <td>🍲 {getRecipeName(d.meals.lunch)}</td>
-                      <td>🌙 {getRecipeName(d.meals.dinner)}</td>
-                      <td>🥤 {getRecipeName(d.meals.drink)} + ☕ {getRecipeName(d.meals.cafe)}</td>
+                      <td>Semana {Math.floor((d.day - 1) / 7) + 1}</td>
+                      <td>{['Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado', 'Domingo'][(d.day - 1) % 7]}</td>
+                      {d.meals.map((m) => (
+                        <td key={m.meal} style={{ fontSize: '0.86rem' }}>
+                          {m.meal === 'Desayuno' ? '🍳 ' : m.meal === 'Almuerzo' ? '🍲 ' : '🌙 '}
+                          {m.recipes.map((r) => r.name).join(' + ') || '—'}
+                        </td>
+                      ))}
+                      <td>🥤 Jugo de Fruta + ☕ Café</td>
                     </tr>
-                  );
-                })}
+                  ))
+                ) : (
+                  MENU_30_DAYS.map((d) => {
+                    const getRecipeName = (id) => {
+                      if (!id) return '';
+                      if (Array.isArray(id)) {
+                        return id.map(rId => recipes.find(r => r.id === rId)?.name || rId).join(' + ');
+                      }
+                      return recipes.find(r => r.id === id)?.name || id;
+                    };
+
+                    return (
+                      <tr key={d.day} style={d.week % 2 === 0 ? { background: 'var(--card-2)' } : {}}>
+                        <td style={{ fontWeight: 700 }}>Día {d.day}</td>
+                        <td>Semana {d.week === 5 ? 'Cierre' : d.week}</td>
+                        <td>{d.name}</td>
+                        <td>🍳 {getRecipeName(d.meals.breakfast)}</td>
+                        <td>🍲 {getRecipeName(d.meals.lunch)}</td>
+                        <td>🌙 {getRecipeName(d.meals.dinner)}</td>
+                        <td>🥤 {getRecipeName(d.meals.drink)} + ☕ {getRecipeName(d.meals.cafe)}</td>
+                      </tr>
+                    );
+                  })
+                )}
               </tbody>
             </table>
           </div>
