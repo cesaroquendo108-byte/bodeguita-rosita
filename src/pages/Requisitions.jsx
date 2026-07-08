@@ -55,7 +55,7 @@ const SHELF_LIFE_INFO = [
 ];
 
 export default function Requisitions() {
-  const { demographics, recipes, inventory } = useArocha();
+  const { demographics, recipes, inventory, kitchenPlan30 } = useArocha();
   const [peopleCount, setPeopleCount] = useState(demographics.presentCount || 60);
   const [flourPerArepa, setFlourPerArepa] = useState(125); // 125g = 8 arepas/kg según usuario
   const [activeTab, setActiveTab] = useState('despachos');
@@ -274,7 +274,46 @@ export default function Requisitions() {
         <button className={`btn-ghost ${activeTab === 'calendario' ? 'active-tab' : ''}`} onClick={() => setActiveTab('calendario')} style={activeTab === 'calendario' ? { borderBottom: '3px solid var(--accent)', color: 'var(--accent-dark)', fontWeight: 700 } : {}}>
           🍽️ Menú del Mes
         </button>
+        <button className={`btn-ghost ${activeTab === 'recetario' ? 'active-tab' : ''}`} onClick={() => setActiveTab('recetario')} style={activeTab === 'recetario' ? { borderBottom: '3px solid var(--accent)', color: 'var(--accent-dark)', fontWeight: 700 } : {}}>
+          🍲 Despacho por Recetario Real
+        </button>
       </div>
+
+      {/* ===== DESPACHO CALCULADO CON EL RECETARIO REAL (precios y mermas profesionales) ===== */}
+      {activeTab === 'recetario' && (
+        !kitchenPlan30 ? (
+          <div className="panel"><p className="empty-state">Requiere el recetario profesional (inicia sesión con tu cuenta real). El plan de 30 días se arma en 🍲 Recetas → 📅 Plan 30 días.</p></div>
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
+            <div className="stats-grid">
+              <div className="stat-card"><span className="ico">🛒</span><div className="num">${kitchenPlan30.buyCost15.toFixed(2)}</div><div className="lbl">Despacho 1ª quincena</div><div className="extra">días 1–15 del plan</div></div>
+              <div className="stat-card"><span className="ico">🚚</span><div className="num">${kitchenPlan30.buyCost30.toFixed(2)}</div><div className="lbl">Compra total 30 días</div><div className="extra">ya descuenta bodega</div></div>
+              <div className="stat-card"><span className="ico">💵</span><div className="num">${kitchenPlan30.perCapitaDay.toFixed(2)}</div><div className="lbl">Costo per cápita/día</div><div className="extra">{kitchenPlan30.comensales} comensales del censo</div></div>
+              <div className="stat-card"><span className="ico">⏳</span><div className="num" style={{ color: kitchenPlan30.supplyDays <= 3 ? 'var(--critical)' : kitchenPlan30.supplyDays <= 7 ? 'var(--medium)' : 'var(--low)' }}>{kitchenPlan30.supplyDays} días</div><div className="lbl">Autonomía de bodega</div><div className="extra">{kitchenPlan30.bottleneck ? `limita: ${kitchenPlan30.bottleneck.name}` : '—'}</div></div>
+            </div>
+            <div className="panel">
+              <div className="page-head" style={{ marginBottom: 10 }}>
+                <h3 className="panel-title" style={{ margin: 0 }}>🚚 Requisición de despacho — demanda real del menú de 30 días</h3>
+                <button className="btn-ghost" onClick={() => window.print()}>🖨️ Imprimir</button>
+              </div>
+              <p className="page-sub" style={{ marginBottom: 10 }}>Calculado con el recetario profesional (mermas + precios reales), no con estimaciones. El detalle día a día está en 🍲 Recetas → 📅 Plan 30 días.</p>
+              <div className="table-wrap"><table className="data"><thead><tr><th>Ítem</th><th>Demanda diaria</th><th>Bodega</th><th>Cubre</th><th>Despacho 15d</th><th>Despacho 30d</th><th>Costo 30d</th></tr></thead><tbody>
+                {kitchenPlan30.rows.map((r, i) => (
+                  <tr key={i}>
+                    <td style={{ fontWeight: 600 }} title={r.ingredients.join(', ')}>{r.name}</td>
+                    <td>{r.daily >= 1000 ? (r.daily / 1000).toFixed(1) + ' kg' : Math.round(r.daily) + ' g'}</td>
+                    <td>{r.stock} {r.unit}</td>
+                    <td><span className="badge" style={{ background: r.daysLeft <= 3 ? 'var(--critical)' : r.daysLeft <= 7 ? 'var(--medium)' : 'var(--low)', color: '#fff' }}>{r.daysLeft >= 999 ? '∞' : `${r.daysLeft} días`}</span></td>
+                    <td>{r.units15 !== null ? `${r.units15} ${r.unit}` : `${(r.buy15 / 1000).toFixed(1)} kg`}</td>
+                    <td style={{ fontWeight: 700 }}>{r.units30 !== null ? `${r.units30} ${r.unit}` : `${(r.buy30 / 1000).toFixed(1)} kg`}</td>
+                    <td>${r.cost30.toFixed(2)}</td>
+                  </tr>
+                ))}
+              </tbody></table></div>
+            </div>
+          </div>
+        )
+      )}
 
       {/* ===== VISTA DE DESPACHOS ===== */}
       {activeTab === 'despachos' && (

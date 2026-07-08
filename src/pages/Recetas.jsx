@@ -18,7 +18,7 @@ function reqCategory(name) {
 }
 
 export default function Recetas() {
-  const { inventory, demographics } = useArocha();
+  const { inventory, demographics, kitchenPlan30 } = useArocha();
   const [recetario, setRecetario] = useState([]);
   const [catalog, setCatalog] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -67,19 +67,30 @@ export default function Recetas() {
   };
   const hasFactor = (name) => !!(mermaAI[norm(name)] || findCatalog(name));
 
-  const costPerPortion = (r, seen = new Set()) => {
-    if (!r || seen.has(r.id)) return 0;
-    seen.add(r.id);
-    let total = 0;
-    for (const ing of (r.ingredients || [])) {
-      if (ing.isSubRecipe && ing.subRecipeId && recById.has(ing.subRecipeId)) {
-        const sub = recById.get(ing.subRecipeId);
-        total += costPerPortion(sub, seen) * ((Number(ing.netRawGrams) || 0) / (sub.totals?.yieldGrams || 1000));
-      } else total += Number(ing.cost) || 0;
-    }
-    const cpp = total / Math.max(1, r.portions || 1);
-    return cpp > 0 ? cpp : (Number(r.totals?.costPerPortion) || 0);
-  };
+  // Memoizamos los costos para no recalcularlos miles de veces en el sort()
+  const recipeCosts = useMemo(() => {
+    const costs = new Map();
+    const getCost = (r, seen = new Set()) => {
+      if (!r || seen.has(r.id)) return 0;
+      if (costs.has(r.id)) return costs.get(r.id);
+      seen.add(r.id);
+      let total = 0;
+      for (const ing of (r.ingredients || [])) {
+        if (ing.isSubRecipe && ing.subRecipeId && recById.has(ing.subRecipeId)) {
+          const sub = recById.get(ing.subRecipeId);
+          total += getCost(sub, seen) * ((Number(ing.netRawGrams) || 0) / (sub.totals?.yieldGrams || 1000));
+        } else total += Number(ing.cost) || 0;
+      }
+      const cpp = total / Math.max(1, r.portions || 1);
+      const finalCost = cpp > 0 ? cpp : (Number(r.totals?.costPerPortion) || 0);
+      costs.set(r.id, finalCost);
+      return finalCost;
+    };
+    recetario.forEach((r) => getCost(r));
+    return costs;
+  }, [recetario, recById]);
+
+  const costPerPortion = (r) => r ? (recipeCosts.get(r.id) || 0) : 0;
 
   // Explosión recursiva: acumula ingredientes base (resolviendo sub-recetas)
   const explode = (recipeId, scale, acc, seen) => {
@@ -103,7 +114,7 @@ export default function Recetas() {
   const categories = useMemo(() => ['Todas', ...Array.from(new Set(recetario.map((r) => r.category).filter(Boolean)))], [recetario]);
   const filtered = useMemo(() => recetario.filter((r) =>
     (catFilter === 'Todas' || r.category === catFilter) && (vizFilter === 'Todas' || r.viability?.level === vizFilter)
-  ).sort((a, b) => { const ca = costPerPortion(a), cb = costPerPortion(b); if ((ca > 0) !== (cb > 0)) return cb > 0 ? 1 : -1; return (b.viability?.score || 0) - (a.viability?.score || 0); }), [recetario, catFilter, vizFilter]); // eslint-disable-line react-hooks/exhaustive-deps
+  ).sort((a, b) => { const ca = costPerPortion(a), cb = costPerPortion(b); if ((ca > 0) !== (cb > 0)) return cb > 0 ? 1 : -1; return (b.viability?.score || 0) - (a.viability?.score || 0); }), [recetario, catFilter, vizFilter, recipeCosts]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Requisición consolidada del menú (para N comensales)
   const menuReq = useMemo(() => {
@@ -122,7 +133,7 @@ export default function Recetas() {
     for (const e of acc.values()) {
       const cf = corrFactor(e.name);
       const buy = e.grams * cf;
-      const inv = invByNorm.get(norm(e.name)) || findCatalog(e.name) && [...invByNorm.values()].find((i) => norm(i.name).includes(norm(e.name)));
+      const inv = invByNorm.get(norm(e.name)) || (findCatalog(e.name) && inventory.find((i) => norm(i.name).includes(norm(e.name))));
       const g = reqCategory(e.name);
       (groups[g] = groups[g] || []).push({ name: e.name, grams: e.grams, cf, buy, cost: e.cost, inBodega: !!inv, hasFactor: hasFactor(e.name) });
       totalCost += e.cost;
@@ -163,6 +174,7 @@ export default function Recetas() {
         <div className="login-tabs" style={{ display: 'flex', background: 'var(--card-2)', padding: 4, borderRadius: 9 }}>
           <button className={tab === 'recetas' ? 'btn-primary' : 'btn-ghost'} style={{ padding: '8px 14px', border: 'none' }} onClick={() => setTab('recetas')}>📖 Recetas</button>
           <button className={tab === 'menu' ? 'btn-primary' : 'btn-ghost'} style={{ padding: '8px 14px', border: 'none' }} onClick={() => setTab('menu')}>🍽️ Menú y Requisición {menu.length ? `(${menu.length})` : ''}</button>
+          <button className={tab === 'plan30' ? 'btn-primary' : 'btn-ghost'} style={{ padding: '8px 14px', border: 'none' }} onClick={() => setTab('plan30')}>📅 Plan 30 días</button>
         </div>
       </div>
 
@@ -267,6 +279,68 @@ export default function Recetas() {
             </>
           )}
         </>
+      )}
+
+      {tab === 'plan30' && (
+        !kitchenPlan30 ? (
+          <div className="panel"><p className="empty-state">El plan de 30 días se genera con el recetario profesional. Inicia sesión con tu cuenta real para verlo.</p></div>
+        ) : (
+          <>
+            <div className="stats-grid no-print">
+              <div className="stat-card"><span className="ico">💵</span><div className="num">{usd(kitchenPlan30.monthTotal)}</div><div className="lbl">Presupuesto de comida / mes</div><div className="extra">{kitchenPlan30.comensales} comensales × 30 días</div></div>
+              <div className="stat-card"><span className="ico">🙍</span><div className="num">{usd(kitchenPlan30.perCapitaDay)}</div><div className="lbl">Costo per cápita / día</div><div className="extra">{usd(kitchenPlan30.perCapitaMonth)}/mes por persona</div></div>
+              <div className="stat-card"><span className="ico">🔥</span><div className="num">{fmt(kitchenPlan30.kcalPerPersonDay)}</div><div className="lbl">kcal / persona / día</div><div className="extra">{Math.round(kitchenPlan30.kcalPerPersonDay / 2000 * 100)}% de la meta (2.000)</div></div>
+              <div className="stat-card"><span className="ico">🥩</span><div className="num">{fmt(kitchenPlan30.protPerPersonDay)} g</div><div className="lbl">Proteína / persona / día</div><div className="extra">{Math.round(kitchenPlan30.protPerPersonDay / 55 * 100)}% de la meta (55 g)</div></div>
+              <div className="stat-card"><span className="ico">⏳</span><div className="num" style={{ color: kitchenPlan30.supplyDays <= 3 ? 'var(--critical)' : kitchenPlan30.supplyDays <= 7 ? 'var(--medium)' : 'var(--low)' }}>{kitchenPlan30.supplyDays} días</div><div className="lbl">Abastecimiento en bodega</div><div className="extra">{kitchenPlan30.bottleneck ? `limita: ${kitchenPlan30.bottleneck.name}` : 'sin datos de bodega'}</div></div>
+              <div className="stat-card"><span className="ico">🛒</span><div className="num">{usd(kitchenPlan30.buyCost30)}</div><div className="lbl">Compra para 30 días</div><div className="extra">1ª quincena {usd(kitchenPlan30.buyCost15)} · en unidades completas (bultos/cestas)</div></div>
+            </div>
+
+            <div className="panel">
+              <div className="page-head no-print" style={{ marginBottom: 10 }}>
+                <h3 className="panel-title" style={{ margin: 0 }}>📅 Menú de 30 días — {kitchenPlan30.comensales} comensales (censo)</h3>
+                <button className="btn-ghost" onClick={() => window.print()}>🖨️ Imprimir plan</button>
+              </div>
+              <div className="table-wrap"><table className="data"><thead><tr><th>Día</th><th>Desayuno</th><th>Almuerzo</th><th>Cena</th><th>$/persona</th><th>kcal</th></tr></thead><tbody>
+                {kitchenPlan30.days.map((d) => (
+                  <tr key={d.day}>
+                    <td style={{ fontWeight: 700 }}>{d.day}</td>
+                    {d.meals.map((m) => <td key={m.meal} style={{ fontSize: '0.8rem' }}>{m.recipes.map((r) => r.name).join(' + ') || '—'}</td>)}
+                    <td style={{ fontWeight: 600 }}>{usd(d.costPerPerson)}</td>
+                    <td>{fmt(d.kcalPerPerson)}</td>
+                  </tr>
+                ))}
+              </tbody></table></div>
+            </div>
+
+            <div className="panel">
+              <h3 className="panel-title">📦 Bodega vs plan — días de abastecimiento y compra ({kitchenPlan30.inBodegaCount} ítems)</h3>
+              <p className="page-sub" style={{ marginBottom: 10 }}>Demanda real del plan (con merma aplicada) contra el stock actual. "A comprar" ya descuenta lo que hay en bodega.</p>
+              <div className="table-wrap"><table className="data"><thead><tr><th>Ítem de bodega</th><th>Demanda 30d</th><th>En bodega</th><th>Días</th><th>Comprar 15d</th><th>Comprar 30d</th><th>Costo 30d</th></tr></thead><tbody>
+                {kitchenPlan30.rows.map((r, i) => (
+                  <tr key={i}>
+                    <td style={{ fontWeight: 600 }} title={r.ingredients.join(', ')}>{r.name}</td>
+                    <td>{(r.demand30 / 1000).toFixed(1)} kg</td>
+                    <td>{r.stock} {r.unit}{r.stockGrams > 0 ? ` (${(r.stockGrams / 1000).toFixed(0)} kg)` : ''}</td>
+                    <td><span className="badge" style={{ background: r.daysLeft <= 3 ? 'var(--critical)' : r.daysLeft <= 7 ? 'var(--medium)' : 'var(--low)', color: '#fff' }}>{r.daysLeft >= 999 ? '∞' : r.daysLeft}</span></td>
+                    <td>{r.units15 !== null ? `${r.units15} ${r.unit}` : `${(r.buy15 / 1000).toFixed(1)} kg`}</td>
+                    <td style={{ fontWeight: 700 }}>{r.units30 !== null ? `${r.units30} ${r.unit}` : `${(r.buy30 / 1000).toFixed(1)} kg`}</td>
+                    <td>{usd(r.cost30)}</td>
+                  </tr>
+                ))}
+              </tbody></table></div>
+              {kitchenPlan30.unmatchedRows.length > 0 && (
+                <>
+                  <h4 style={{ fontSize: '0.85rem', color: 'var(--medium)', margin: '14px 0 6px' }}>🆕 No registrados en bodega ({kitchenPlan30.unmatchedRows.length}) — comprar completo</h4>
+                  <div className="table-wrap"><table className="data"><thead><tr><th>Ingrediente</th><th>Necesario 30d</th><th>Costo est.</th></tr></thead><tbody>
+                    {kitchenPlan30.unmatchedRows.map((r, i) => (
+                      <tr key={i}><td>{r.name}</td><td>{(r.buy30 / 1000).toFixed(1)} kg</td><td>{usd(r.cost30)}</td></tr>
+                    ))}
+                  </tbody></table></div>
+                </>
+              )}
+            </div>
+          </>
+        )
       )}
     </>
   );

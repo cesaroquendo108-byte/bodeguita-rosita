@@ -788,6 +788,20 @@ export function ArochaProvider({ children }) {
   useDatasetSync(connected, online, 'complaints', complaints, hydrated, lastRemote, timers, reportSync, setComplaints);
   useDatasetSync(connected, online, 'refuge_prices', refugePrices, hydrated, lastRemote, timers, reportSync, setRefugePrices);
 
+  // ---- Recetario profesional (solo lectura; lo escribe el injector del VPS) ----
+  const [recetario, setRecetario] = useState([]);
+  useEffect(() => {
+    if (!pbAuth?.id) return;
+    let alive = true;
+    (async () => {
+      try {
+        const data = await loadDataset(ORG.id, 'recetario');
+        if (alive && Array.isArray(data)) setRecetario(data);
+      } catch { /* sin recetario cargado */ }
+    })();
+    return () => { alive = false; };
+  }, [pbAuth?.id]);
+
   // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
   useEffect(() => {
@@ -1216,6 +1230,171 @@ export function ArochaProvider({ children }) {
     return true;
   }, [addRequirement, findDuplicateRequirement]);
 
+  // ---- Plan de cocina 30 días (recetario real → presupuesto per cápita, abastecimiento y despachos) ----
+  const kitchenPlan30 = useMemo(() => {
+    if (!recetario.length) return null;
+    const comensales = Math.max(1, demographics.total || 60);
+    const recById = new Map(recetario.map((r) => [r.id, r]));
+
+    const cppOf = (r, seen = new Set()) => {
+      if (!r || seen.has(r.id)) return 0;
+      seen.add(r.id);
+      let total = 0;
+      for (const ing of (r.ingredients || [])) {
+        if (ing.isInternalRef) continue;
+        if (ing.isSubRecipe && ing.subRecipeId && recById.has(ing.subRecipeId)) {
+          const sub = recById.get(ing.subRecipeId);
+          total += cppOf(sub, seen) * Math.max(1, sub.portions || 1) * ((Number(ing.netRawGrams) || 0) / (sub.totals?.yieldGrams || 1000));
+        } else total += Number(ing.cost) || 0;
+      }
+      const cpp = total / Math.max(1, r.portions || 1);
+      return cpp > 0 ? cpp : (Number(r.totals?.costPerPortion) || 0);
+    };
+
+    // Pools por rol de comida: baratos y viables primero, rotación para variedad
+    const pool = (cats, max, maxCpp = 99) => recetario
+      .filter((r) => cats.includes(r.category) && r.viability?.level !== 'Baja' && cppOf(r) > 0 && cppOf(r) <= maxCpp)
+      .sort((a, b) => cppOf(a) - cppOf(b)).slice(0, max);
+    const desayunos = pool(['desayunos'], 7);
+    const panes = pool(['panes'], 7, 0.6);
+    const almuerzos = pool(['aves', 'carnes', 'pescados', 'principales', 'cereales'], 14, 2.5);
+    const sopas = pool(['sopas y cremas'], 7, 1.2);
+    const cenas = pool(['ensaladas', 'cereales', 'sopas y cremas', 'desayunos'], 7, 1.2);
+    if (!almuerzos.length && !desayunos.length) return null;
+    const pick = (arr, i) => (arr.length ? arr[i % arr.length] : null);
+
+    const days = [];
+    for (let d = 0; d < 30; d++) {
+      const meals = [
+        { meal: 'Desayuno', recipes: [pick(desayunos, d), pick(panes, d)].filter(Boolean) },
+        { meal: 'Almuerzo', recipes: [d % 3 === 0 ? pick(sopas, d) : null, pick(almuerzos, d)].filter(Boolean) },
+        { meal: 'Cena', recipes: [pick(cenas, d + 3)].filter(Boolean) },
+      ];
+      const all = meals.flatMap((m) => m.recipes);
+      days.push({
+        day: d + 1, meals,
+        costPerPerson: all.reduce((s, r) => s + cppOf(r), 0),
+        kcalPerPerson: all.reduce((s, r) => s + (Number(r.totals?.kcalPerPortion) || 0), 0),
+        protPerPerson: all.reduce((s, r) => s + (Number(r.totals?.proteinPerPortion) || 0), 0),
+      });
+    }
+
+    // Explosión de ingredientes de los 30 días (resuelve sub-recetas) → demanda base
+    const acc = new Map();
+    const explode = (rid, scale, seen) => {
+      const r = recById.get(rid);
+      if (!r || seen.has(rid)) return;
+      const seen2 = new Set(seen); seen2.add(rid);
+      for (const ing of (r.ingredients || [])) {
+        if (ing.isInternalRef) continue;
+        // el agua de cocción no se compra ni cuenta contra la bodega
+        if (ing.priceSource === 'agua' || /\b(agua|water|hielo|ice)\b/.test(norm(ing.name))) continue;
+        const grams = (Number(ing.netRawGrams) || 0) * scale;
+        if (ing.isSubRecipe && ing.subRecipeId && recById.has(ing.subRecipeId)) {
+          explode(ing.subRecipeId, grams / (recById.get(ing.subRecipeId).totals?.yieldGrams || 1000), seen2);
+        } else {
+          const key = norm(ing.name);
+          const cf = Math.min(3, Number(ing.correctionFactor) || 1); // clamp: factores >3 son errores de tabla
+          const e = acc.get(key) || { name: ing.name, grams: 0, buyGrams: 0, cost: 0, cf };
+          e.grams += grams; e.buyGrams += grams * cf; e.cost += (Number(ing.cost) || 0) * scale;
+          acc.set(key, e);
+        }
+      }
+    };
+    days.forEach((d) => d.meals.forEach((m) => m.recipes.forEach((r) => explode(r.id, comensales / Math.max(1, r.portions || 1), new Set()))));
+
+    // Match ingredientes ↔ ítems del inventario (bodega real)
+    const gpuOf = (it) => {
+      if (Number(it.gramsPerUnit) > 0) return Number(it.gramsPerUnit);
+      const n = norm(it.name); const u = norm(it.unit);
+      const m = /\((\d+(?:[.,]\d+)?)\s*(kg|g|gr|l|lt)s?\)/.exec(n);
+      if (m) { const v = parseFloat(m[1].replace(',', '.')); return ['kg', 'l', 'lt'].includes(m[2]) ? v * 1000 : v; }
+      if (n.includes('(kg)') || ['kg', 'kilos', 'litros'].includes(u)) return 1000;
+      if (n.includes('cesta')) return 15000;
+      if (n.includes('bulto')) return n.includes('arroz') || n.includes('papelon') ? 24000 : n.includes('pasta') ? 12000 : n.includes('leche') ? 10000 : 20000;
+      if (n.includes('galon')) return 3800;
+      if (n.includes('bolsa')) return 3000;
+      if (n.includes('caja')) return n.includes('aceite') ? 12000 : 10000;
+      if (n.includes('pieza')) return 2500;
+      return 0;
+    };
+    const STOPW = new Set(['de', 'en', 'la', 'el', 'con', 'sin', 'y', 'del', 'los', 'las', 'a', 'al', 'tipo', 'para']);
+    const toks = (s) => norm(s).replace(/\([^)]*\)/g, ' ').split(/\s+/).filter((t) => t.length > 2 && !STOPW.has(t));
+    // prefijo de 6 (no 5) evita falsos tipo aceite↔aceituna
+    const tokEq = (a, b) => a === b || (a.length >= 6 && b.length >= 6 && a.slice(0, 6) === b.slice(0, 6));
+    const foodItems = inventory.filter((i) => ['Alimentos', 'Proteínas y Lácteos', 'Hortalizas y Verduras', 'Víveres Secos', 'Salsas', 'Bebidas', 'Agua', 'Comida preparada'].includes(i.category));
+    const matchItem = (ingName) => {
+      const ti = toks(ingName);
+      let best = null, bs = 0;
+      for (const it of foodItems) {
+        const tt = toks(it.name);
+        if (!ti.length || !tt.length) continue;
+        const w1 = ti.filter((x) => tt.some((y) => tokEq(x, y))).length / ti.length;
+        const w2 = tt.filter((y) => ti.some((x) => tokEq(x, y))).length / tt.length;
+        const s = Math.max(w1, w2 * 0.95) + (tokEq(ti[0], tt[0]) ? 0.15 : 0);
+        if (s > bs) { best = it; bs = s; }
+      }
+      return bs >= 0.6 ? best : null;
+    };
+
+    const byItem = new Map(); const unmatched = [];
+    for (const e of acc.values()) {
+      const it = matchItem(e.name);
+      if (!it) { unmatched.push(e); continue; }
+      // leche líquida de recetas vs "Leche en polvo" de bodega: ~125 g de polvo por litro
+      const toPowder = norm(it.name).includes('polvo') && norm(e.name).includes('leche') && !norm(e.name).includes('polvo');
+      const conv = toPowder ? 1 / 8 : 1;
+      const g = byItem.get(it.name) || { item: it, grams: 0, buyGrams: 0, cost: 0, ingredients: [] };
+      g.grams += e.grams * conv; g.buyGrams += e.buyGrams * conv; g.cost += e.cost;
+      g.ingredients.push(e.name);
+      byItem.set(it.name, g);
+    }
+
+    const demandByInvItem = {};
+    const rows = [...byItem.values()].map((g) => {
+      const gpu = gpuOf(g.item);
+      const stockGrams = gpu > 0 ? (Number(g.item.stock) || 0) * gpu : 0;
+      const daily = g.grams / 30;
+      demandByInvItem[g.item.name] = daily;
+      const buy30 = Math.max(0, g.buyGrams - stockGrams);
+      const buy15 = Math.max(0, g.buyGrams / 2 - stockGrams);
+      const units30 = gpu > 0 ? Math.ceil(buy30 / gpu) : null;
+      const units15 = gpu > 0 ? Math.ceil(buy15 / gpu) : null;
+      const unitCost = Number(g.item.unitCost) || 0;
+      const cpg = g.grams > 0 ? g.cost / g.grams : 0; // costo por gramo según recetario
+      return {
+        name: g.item.name, unit: g.item.unit, gpu, ingredients: g.ingredients,
+        demand30: g.grams, daily, stock: Number(g.item.stock) || 0, stockGrams,
+        daysLeft: daily > 0 ? Math.floor(stockGrams / daily) : 999,
+        buy15, buy30, units15, units30,
+        cost15: units15 !== null && unitCost > 0 ? units15 * unitCost : buy15 * cpg,
+        cost30: units30 !== null && unitCost > 0 ? units30 * unitCost : buy30 * cpg,
+      };
+    }).sort((a, b) => a.daysLeft - b.daysLeft);
+
+    const unmatchedRows = unmatched.filter((e) => e.grams >= 100).map((e) => ({
+      name: e.name, demand30: e.grams, buy30: e.buyGrams, cost30: e.cost,
+    })).sort((a, b) => b.cost30 - a.cost30);
+
+    const avgDayCost = days.reduce((s, d) => s + d.costPerPerson, 0) / 30;
+    const significant = rows.filter((r) => r.daily >= 50);
+    const bottleneck = significant[0] || rows[0] || null;
+    return {
+      comensales, days, rows, unmatchedRows, demandByInvItem,
+      perCapitaDay: avgDayCost,
+      perCapitaMonth: avgDayCost * 30,
+      monthTotal: avgDayCost * 30 * comensales,
+      kcalPerPersonDay: days.reduce((s, d) => s + d.kcalPerPerson, 0) / 30,
+      protPerPersonDay: days.reduce((s, d) => s + d.protPerPerson, 0) / 30,
+      buyCost15: rows.reduce((s, r) => s + r.cost15, 0) + unmatchedRows.reduce((s, r) => s + r.cost30 / 2, 0),
+      buyCost30: rows.reduce((s, r) => s + r.cost30, 0) + unmatchedRows.reduce((s, r) => s + r.cost30, 0),
+      supplyDays: bottleneck ? bottleneck.daysLeft : 0,
+      bottleneck,
+      inBodegaCount: rows.length,
+      unmatchedCount: unmatchedRows.length,
+    };
+  }, [recetario, inventory, demographics.total]);
+
   // ---- Calculadora de Duración de Abastecimiento ----
   const supplyDuration = useMemo(() => {
     const ppl = Math.max(1, demographics.total || 50);
@@ -1296,7 +1475,10 @@ export function ArochaProvider({ children }) {
       else if (n.includes('agua')) mealsUsedPerDay = 3;
       else mealsUsedPerDay = 1.5;
 
-      const dailyConsumptionGrams = gramsPerPersonPerMeal * ppl * mealsUsedPerDay;
+      // Si el plan de 30 días del recetario real cubre este ítem, usar su demanda
+      // exacta en vez de la heurística.
+      const planDaily = kitchenPlan30?.demandByInvItem?.[item.name] || 0;
+      const dailyConsumptionGrams = planDaily > 0 ? planDaily : gramsPerPersonPerMeal * ppl * mealsUsedPerDay;
       const days = totalGrams > 0 && dailyConsumptionGrams > 0
         ? Math.floor(totalGrams / dailyConsumptionGrams)
         : (totalGrams > 0 ? 999 : 0);
@@ -1310,6 +1492,7 @@ export function ArochaProvider({ children }) {
         totalGrams,
         dailyConsumptionGrams: Math.round(dailyConsumptionGrams),
         days,
+        source: planDaily > 0 ? 'recetario' : 'estimado',
         critical: days <= 3,
         warning: days > 3 && days <= 7,
       };
@@ -1332,7 +1515,7 @@ export function ArochaProvider({ children }) {
     const overallDays = bottleneck ? bottleneck.days : 0;
 
     return { items, categoryDays, bottleneck, overallDays, people: ppl, mealsPerDay: MEALS_PER_DAY };
-  }, [inventory, demographics, recipes]);
+  }, [inventory, demographics, recipes, kitchenPlan30]);
 
   // ---- Asistencia Psicológica ----
   const addPsyRequest = useCallback((req) => {
@@ -1751,7 +1934,7 @@ export function ArochaProvider({ children }) {
     recipes, addRecipe,
     people, demographics, addPerson, updatePerson, deletePerson,
     medicineStatusFor, requireMedicine, medDoseToday, registerMedDose, medsLog,
-    hygieneDemand, addHygieneDeficitToRequirements, supplyDuration,
+    hygieneDemand, addHygieneDeficitToRequirements, supplyDuration, recetario, kitchenPlan30,
     expiringItems, buildWhatsAppReport,
     habitability, updateHabitability, updateBathroom, addBathroom, deleteBathroom, gasDaysLeft,
     logbook, addLogEntry,
