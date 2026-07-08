@@ -115,6 +115,7 @@ export default function Recetas() {
       const scale = (m.veces || 1) * comensales / Math.max(1, r.portions || 1);
       explode(m.recipeId, scale, acc, new Set());
       kcal += (Number(r.totals?.kcalTotal) || 0) * scale;
+      prot += (Number(r.totals?.proteinPerPortion) || 0) * Math.max(1, r.portions || 1) * scale;
       platos += (m.veces || 1) * comensales;
     }
     const groups = {}; let totalCost = 0, missingFactor = [];
@@ -127,7 +128,7 @@ export default function Recetas() {
       totalCost += e.cost;
       if (!hasFactor(e.name)) missingFactor.push(e.name);
     }
-    return { groups, totalCost, kcal, platos, missingFactor, ingredientCount: acc.size };
+    return { groups, totalCost, kcal, prot, platos, missingFactor, ingredientCount: acc.size };
   }, [menu, comensales, recetario, catalog, mermaAI, inventory]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addToMenu = (id) => setMenu((prev) => prev.some((m) => m.recipeId === id) ? prev : [...prev, { recipeId: id, veces: 1 }]);
@@ -181,7 +182,12 @@ export default function Recetas() {
                   <b style={{ fontSize: '0.9rem', cursor: 'pointer' }} onClick={() => setSel(sel?.id === r.id ? null : r)}>{r.name}</b>
                   <span className="badge" style={{ background: noCost ? 'var(--text-3)' : vizColor(r.viability?.level), color: '#fff', flexShrink: 0 }}>{noCost ? 'Sin costo' : r.viability?.level}</span>
                 </div>
-                <div style={{ fontSize: '0.74rem', color: 'var(--text-3)', marginTop: 4 }}>{r.category} · {r.code} · {r.portions} porc.</div>
+                <div style={{ fontSize: '0.74rem', color: 'var(--text-3)', marginTop: 4 }}>{r.category} · {r.code} · {r.portions} porc.{r.week > 0 ? ` · Semana ${r.week}` : ''}</div>
+                <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', marginTop: 4, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  {Number(r.totals?.kcalPerPortion) > 0 && <span>🔥 {fmt(r.totals.kcalPerPortion)} kcal</span>}
+                  {Number(r.totals?.proteinPerPortion) > 0 && <span>🥩 {Number(r.totals.proteinPerPortion).toFixed(0)} g prot</span>}
+                  {r.priceCoverage != null && <span style={{ color: r.priceCoverage >= 0.8 ? 'var(--low)' : 'var(--medium)' }} title="ingredientes con precio real de mercado (Central Madeirense y catálogo actualizado)">🏷️ {Math.round(r.priceCoverage * 100)}% precio real</span>}
+                </div>
                 {!noCost && <div style={{ marginTop: 8, fontWeight: 800, color: 'var(--accent)', fontSize: '1.15rem' }}>{usd(cpp)}<span style={{ fontSize: '0.7rem', color: 'var(--text-3)', fontWeight: 400 }}> /porción</span></div>}
                 <button className="btn-sm" style={{ marginTop: 8, width: '100%', background: inMenu ? 'var(--low-bg)' : 'var(--accent)', color: inMenu ? 'var(--low)' : 'var(--accent-ink)' }}
                   onClick={() => (inMenu ? removeMenu(r.id) : addToMenu(r.id))}>{inMenu ? '✓ En el menú' : '➕ Añadir al menú'}</button>
@@ -224,8 +230,9 @@ export default function Recetas() {
               {/* Mediciones de cocina */}
               <div className="stats-grid no-print">
                 <div className="stat-card"><span className="ico">💵</span><div className="num">{usd(menuReq.totalCost)}</div><div className="lbl">Costo total del menú</div><div className="extra">para {comensales} comensales</div></div>
-                <div className="stat-card"><span className="ico">🙍</span><div className="num">{usd(menuReq.totalCost / Math.max(1, comensales))}</div><div className="lbl">Costo por persona</div><div className="extra">{menu.length} plato(s)</div></div>
-                <div className="stat-card"><span className="ico">🔥</span><div className="num">{fmt(menuReq.kcal / Math.max(1, comensales))}</div><div className="lbl">kcal por persona</div><div className="extra">energía del menú</div></div>
+                <div className="stat-card"><span className="ico">🙍</span><div className="num">{usd(menuReq.totalCost / Math.max(1, comensales))}</div><div className="lbl">Costo por persona</div><div className="extra">≈ {usd((menuReq.totalCost / Math.max(1, comensales)) * 30)}/mes por persona</div></div>
+                <div className="stat-card"><span className="ico">🔥</span><div className="num">{fmt(menuReq.kcal / Math.max(1, comensales))}</div><div className="lbl">kcal por persona</div><div className="extra">{Math.round((menuReq.kcal / Math.max(1, comensales)) / 2000 * 100)}% de la meta diaria (2.000)</div></div>
+                <div className="stat-card"><span className="ico">🥩</span><div className="num">{fmt(menuReq.prot / Math.max(1, comensales))} g</div><div className="lbl">Proteína por persona</div><div className="extra">{Math.round((menuReq.prot / Math.max(1, comensales)) / 55 * 100)}% de la meta (55 g)</div></div>
                 <div className="stat-card"><span className="ico">📦</span><div className="num">{menuReq.ingredientCount}</div><div className="lbl">Insumos a gestionar</div><div className="extra">{Object.values(menuReq.groups).flat().filter((x) => x.inBodega).length} en bodega</div></div>
               </div>
 
