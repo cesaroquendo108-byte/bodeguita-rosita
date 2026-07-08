@@ -1,41 +1,26 @@
 import { useArocha } from '../context/ArochaContext';
+import { sectionOf, REGULAR_SECTIONS } from '../nav';
 
 export const NAV_ITEMS = [
   { id: 'dashboard', label: 'Tablero', ico: '📊' },
-  { id: 'census', label: 'Personas Protegidas', ico: '🧑‍🤝‍🧑' },
-  { id: 'wallet', label: 'Billetera', ico: '💰' },
-  { id: 'requirements', label: 'Requerim.', ico: '📋' },
-  { id: 'inventory', label: 'Recursos', ico: '📦' },
-  { id: 'deliveries', label: 'Entregas', ico: '🎁' },
-  { id: 'fiscalizacion', label: 'Bienes', ico: '🏛️' },
-  { id: 'planner', label: 'Alimentos', ico: '🍽️' },
-  { id: 'recetas', label: 'Recetas', ico: '🍲' },
-  { id: 'requisitions', label: 'Despachos', ico: '🚚' },
-  { id: 'habitability', label: 'Colegio', ico: '🏫' },
-  { id: 'logbook', label: 'Novedades', ico: '📓' },
-  { id: 'shifts', label: 'Guardias', ico: '🗓️' },
-  { id: 'psicologia', label: 'Apoyo', ico: '🧠' },
-  { id: 'activities', label: 'Recreación', ico: '🎨' },
-  { id: 'complaints', label: 'Buzón', ico: '📬' },
-  { id: 'audit', label: 'Auditoría', ico: '🧾' },
+  { id: 'personas', label: 'Personas', ico: '🧑‍🤝‍🧑', full: 'Personas Protegidas' },
+  { id: 'recursos', label: 'Recursos', ico: '📦', full: 'Recursos y Bienes' },
+  { id: 'cocina', label: 'Cocina', ico: '🍲', full: 'Cocina y Alimentación' },
+  { id: 'finanzas', label: 'Finanzas', ico: '💰', full: 'Finanzas y Auditoría' },
+  { id: 'operacion', label: 'Operación', ico: '🏫', full: 'Operación del Refugio' },
+  { id: 'bienestar', label: 'Bienestar', ico: '🤝', full: 'Bienestar y Atención' },
 ];
 
 export default function Sidebar() {
   const { view, navigate, user, logout, role, canManageRoles, connected, online, syncState, syncMessage } = useArocha();
   const roleLabel = { admin: '👑 Administrador', collaborator: '✏️ Colaborador', regular: '👁️ Regular' }[role];
-  let items = canManageRoles ? [...NAV_ITEMS, { id: 'roles', label: 'Personal', ico: '🔑' }] : NAV_ITEMS;
+  let items = canManageRoles ? [...NAV_ITEMS, { id: 'personal', label: 'Personal', ico: '🔑', full: 'Personal y Roles' }] : NAV_ITEMS;
   if (role === 'regular') {
-    items = items.filter((item) => ['census', 'requirements', 'inventory', 'shifts', 'complaints', 'requisitions'].includes(item.id));
+    items = items.filter((item) => REGULAR_SECTIONS.includes(item.id));
   }
+  const activeSection = sectionOf(view);
 
-  const getFullLabel = (item) => {
-    if (item.id === 'requirements') return 'Necesidades Prioritarias';
-    if (item.id === 'inventory') return 'Recursos Disponibles';
-    if (item.id === 'fiscalizacion') return 'Bienes de la Comunidad';
-    if (item.id === 'psicologia') return 'Apoyo Emocional Activo';
-    if (item.id === 'requisitions') return 'Plan de Despachos';
-    return item.label;
-  };
+  const getFullLabel = (item) => item.full || item.label;
 
   let syncLabel = '⚪ Local';
   if (connected) {
@@ -59,7 +44,7 @@ export default function Sidebar() {
         </div>
         <nav className="side-nav">
           {items.map((item) => (
-            <button key={item.id} className={`side-link ${view === item.id ? 'active' : ''}`} onClick={() => navigate(item.id)}>
+            <button key={item.id} className={`side-link ${activeSection === item.id ? 'active' : ''}`} onClick={() => navigate(item.id)}>
               <span className="ico">{item.ico}</span> {getFullLabel(item)}
             </button>
           ))}
@@ -78,7 +63,7 @@ export default function Sidebar() {
 
       <div className="bottom-nav">
         {items.map((item) => (
-          <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => navigate(item.id)}>
+          <button key={item.id} className={activeSection === item.id ? 'active' : ''} onClick={() => navigate(item.id)}>
             <span className="ico">{item.ico}</span>{item.label}
           </button>
         ))}
