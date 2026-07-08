@@ -109,8 +109,8 @@ export const mockInventory = [
   item('Filtro de agua Hyundai', 'Electrodomésticos', 'unidades', 5, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
   item('Televisor 32"', 'Electrodomésticos', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
   item('Sillas plásticas', 'Mobiliario', 'unidades', 40, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
-  item('Literas', 'Mobiliario', 'unidades', 2, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
-  item('Colchones', 'Colchonetas', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
+  item('Literas', 'Mobiliario', 'unidades', 2, { ente: 'CORPOELEC', nota: '2026-215/216' }),
+  item('Colchones', 'Colchonetas', 'unidades', 4, { ente: 'CORPOELEC', nota: '2026-215/216' }),
   item('Aire acondicionado 14.500 BTU', 'Electrodomésticos', 'unidades', 4, { ente: 'CORPOELEC', state: true, nota: '2026-215/216' }),
 
   // === CORPOELEC — sin nota de entrega (limpieza, oficina, mobiliario) ===
@@ -266,7 +266,7 @@ export const mockInventory = [
 
   // === Fundación Brendi — Refugio Petare Arocha (04/07/2026) ===
   // 1. Vajilla y Servicio de Comedor
-  item('Juegos de cucharillas (12 uds)', 'Mobiliario', 'juegos', 5, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Juegos de cucharillas (12 uds)', 'Mobiliario', 'juegos', 5, { ente: 'Fundación Brendi', nota: 'Refugio Petare' }),
 
   // 2. Equipos Mayor, Conservación y Almacenamiento
   item('Hielera de 45 kg', 'Electrodomésticos', 'unidades', 1, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
@@ -276,23 +276,23 @@ export const mockInventory = [
   // 3. Ollas y Cocción
 
   // 4. Utensilios de Preparación y Corte
-  item('Espátulas triangulares multiusos', 'Mobiliario', 'unidades', 2, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Espátulas triangulares multiusos', 'Mobiliario', 'unidades', 2, { ente: 'Fundación Brendi', nota: 'Refugio Petare' }),
 
   // 5. Contenedores y Logística de Agua
-  item('Bañeras', 'Contenedores y Desechos', 'unidades', 10, { ente: 'Fundación Brendi', state: true, nota: 'Refugio Petare' }),
+  item('Bañeras', 'Contenedores y Desechos', 'unidades', 10, { ente: 'Fundación Brendi', nota: 'Refugio Petare' }),
 
   // 6. Mantenimiento, Limpieza e Higiene
   item('Esponjas de fregar (Fundación Brendi)', 'Limpieza', 'unidades', 24, { ente: 'Fundación Brendi', nota: 'Refugio Petare' }),
   item('Esponjas de brillo', 'Limpieza', 'unidades', 12, { ente: 'Fundación Brendi', nota: 'Refugio Petare' }),
 
   // === Donación Nueva de CORPOELEC ===
-  item('Colchones (CORPOELEC)', 'Colchonetas', 'unidades', 96, { ente: 'CORPOELEC', state: true, nota: 'Donación Nueva' }),
-  item('Literas (CORPOELEC)', 'Mobiliario', 'unidades', 28, { ente: 'CORPOELEC', state: true, nota: 'Donación Nueva' }),
-  item('Juegos de sábanas (CORPOELEC)', 'Artículos Personales', 'juegos', 56, { ente: 'CORPOELEC', state: true, nota: 'Donación Nueva' }),
+  item('Colchones (CORPOELEC)', 'Colchonetas', 'unidades', 96, { ente: 'CORPOELEC', nota: 'Donación Nueva' }),
+  item('Literas (CORPOELEC)', 'Mobiliario', 'unidades', 28, { ente: 'CORPOELEC', nota: 'Donación Nueva' }),
+  item('Juegos de sábanas (CORPOELEC)', 'Artículos Personales', 'juegos', 56, { ente: 'CORPOELEC', nota: 'Donación Nueva' }),
 
   // === Donación Nueva de Concejo Municipal ===
   item('Ventiladores de pedestal Fortunne', 'Electrodomésticos', 'unidades', 3, { ente: 'Concejo Municipal', state: true, nota: 'Donación Pedestal' }),
-  item('Bases articuladas para TV (Newkool NK117B2)', 'Mobiliario', 'unidades', 2, { ente: 'Concejo Municipal', state: true, nota: 'NK117B2' }),
+  item('Bases articuladas para TV (Newkool NK117B2)', 'Mobiliario', 'unidades', 2, { ente: 'Concejo Municipal', nota: 'NK117B2' }),
 
   // === Donación Bodegón Petare C.A. ===
   item('Cepillos Sanibal para W.C. (Palma)', 'Limpieza', 'unidades', 10, { ente: 'Bodegón Petare C.A.', nota: 'Factura N° 00018349' }),

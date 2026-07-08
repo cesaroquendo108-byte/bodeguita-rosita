@@ -26,6 +26,17 @@ function timeLabel() {
   return new Date().toLocaleTimeString('es-VE', { hour: 'numeric', minute: '2-digit', hour12: true });
 }
 
+// Generador de IDs unico por sesion. Date.now() solo NO basta: al crear varios
+// registros en el mismo milisegundo (altas rapidas, importes en lote) el timestamp
+// se repite y Math.random() colisiona. El contador monotonico _idSeq garantiza
+// unicidad dentro de la sesion; el timestamp la separa entre sesiones/dispositivos.
+// Este era el origen de los ids de persona duplicados del censo (ver seed_censo.js).
+let _idSeq = 0;
+function makeId(prefix) {
+  _idSeq = (_idSeq + 1) % 1000000;
+  return `${prefix}${Date.now()}${_idSeq}${Math.floor(Math.random() * 1000)}`;
+}
+
 const norm = (s) => String(s || '').toLowerCase()
   .replace(/[áàâä]/g, 'a').replace(/[éèêë]/g, 'e').replace(/[íìîï]/g, 'i')
   .replace(/[óòôö]/g, 'o').replace(/[úùûü]/g, 'u').replace(/ñ/g, 'n').trim();
@@ -788,19 +799,54 @@ export function ArochaProvider({ children }) {
   useDatasetSync(connected, online, 'complaints', complaints, hydrated, lastRemote, timers, reportSync, setComplaints);
   useDatasetSync(connected, online, 'refuge_prices', refugePrices, hydrated, lastRemote, timers, reportSync, setRefugePrices);
 
-  // ---- Recetario profesional (solo lectura; lo escribe el injector del VPS) ----
-  const [recetario, setRecetario] = useState([]);
+  // ---- Recetario profesional + catálogo de ingredientes (solo lectura; los escribe el injector del VPS) ----
+  // Cacheados en localStorage: se muestran al instante y se revalidan en segundo plano.
+  const [recetario, setRecetario] = useLocalStorage('arocha2_recetario', []);
+  const [ingredientCatalog, setIngredientCatalog] = useLocalStorage('arocha2_ingredient_catalog', []);
   useEffect(() => {
     if (!pbAuth?.id) return;
     let alive = true;
     (async () => {
       try {
-        const data = await loadDataset(ORG.id, 'recetario');
-        if (alive && Array.isArray(data)) setRecetario(data);
-      } catch { /* sin recetario cargado */ }
+        const [rec, cat] = await Promise.all([
+          loadDataset(ORG.id, 'recetario'),
+          loadDataset(ORG.id, 'ingredient_catalog'),
+        ]);
+        if (!alive) return;
+        if (Array.isArray(rec) && rec.length) setRecetario(rec);
+        if (Array.isArray(cat) && cat.length) setIngredientCatalog(cat);
+      } catch { /* sin recetario cargado; se conserva la caché */ }
     })();
     return () => { alive = false; };
   }, [pbAuth?.id]);
+
+  // Precio de mercado por unidad derivado del catálogo profesional (respaldo cuando
+  // el scraper no cubre el ítem). Devuelve USD por "unidad de compra" del inventario.
+  const catalogPrice = useMemo(() => {
+    const priced = (ingredientCatalog || []).filter((c) => Number(c.cpgUsd) > 0);
+    if (!priced.length) return () => null;
+    const STOP = new Set(['de', 'en', 'la', 'el', 'con', 'sin', 'y', 'del', 'los', 'las', 'a', 'al', 'tipo', 'para',
+      'kg', 'bulto', 'caja', 'cesta', 'galon', 'paquete', 'pieza', 'bolsa', 'panela', 'comestible', '1kg', 'lt', 'litro', 'litros']);
+    const toks = (s) => norm(s).replace(/\([^)]*\)/g, ' ').split(/\s+/).filter((t) => t.length > 2 && !STOP.has(t));
+    const teq = (a, b) => a === b || (a.length >= 5 && b.length >= 5 && a.slice(0, 5) === b.slice(0, 5));
+    const ALIAS = { 'harina juana': 'harina maiz precocida', 'pasta corta': 'pasta', 'papa': 'papa cruda', 'name': 'name raiz' };
+    return (name, gpu) => {
+      if (!gpu || gpu <= 0) return null;
+      const q = ALIAS[norm(name).replace(/\([^)]*\)/g, '').trim()] || name;
+      const ti = toks(q);
+      if (!ti.length) return null;
+      let best = null, bs = 0;
+      for (const c of priced) {
+        const tt = toks(c.commonName);
+        if (!tt.length) continue;
+        const w1 = ti.filter((x) => tt.some((y) => teq(x, y))).length / ti.length;
+        const w2 = tt.filter((y) => ti.some((x) => teq(x, y))).length / tt.length;
+        const s = Math.max(w1, w2 * 0.9) + (teq(ti[0], tt[0]) ? 0.15 : 0);
+        if (s > bs) { best = c; bs = s; }
+      }
+      return bs >= 0.6 && best ? Number(best.cpgUsd) * gpu : null;
+    };
+  }, [ingredientCatalog]);
 
   // ---- Tasa cambiaria (API Finve) ----
   const [rates, setRates] = useState(null);
@@ -865,7 +911,7 @@ export function ArochaProvider({ children }) {
 
   // ---- Censo ----
   const addPerson = useCallback((p) => {
-    setPeople((prev) => [{ presence: 'Presente', schooling: 'No aplica', employment: 'No aplica', skills: 'Sin experiencia técnica', email: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', ...p, id: `p${Date.now()}`, orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
+    setPeople((prev) => [{ presence: 'Presente', schooling: 'No aplica', employment: 'No aplica', skills: 'Sin experiencia técnica', email: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', ...p, id: makeId('p'), orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
   }, [setPeople]);
   const updatePerson = useCallback((id, patch) => {
     setPeople((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
@@ -1009,9 +1055,22 @@ export function ArochaProvider({ children }) {
         }
       }
 
+      // 3. Respaldo: precio del catálogo profesional de recetas (víveres a granel que
+      //    el scraper no cubre: arroz/harina/azúcar/aceite/café por bulto, cestas, etc.)
+      const FOODCATS = ['Alimentos', 'Proteínas y Lácteos', 'Hortalizas y Verduras', 'Víveres Secos', 'Salsas', 'Bebidas', 'Comida preparada'];
+      if (!(Number(updatedItem.unitCost) > 0) && !updatedItem.isStateAsset && FOODCATS.includes(item.category)) {
+        const p = catalogPrice(item.name, Number(item.gramsPerUnit) || 0);
+        if (p && p > 0) {
+          updatedItem.unitCost = Number(p.toFixed(2));
+          updatedItem.price_usd = updatedItem.unitCost;
+          updatedItem.price_source = 'catalogo-recetas';
+          updatedItem.is_fallback_price = true;
+        }
+      }
+
       return updatedItem;
     });
-  }, [inventory, refugePrices, demographics?.total]);
+  }, [inventory, refugePrices, demographics?.total, catalogPrice]);
 
   const treasury = useMemo(() => {
     const consumableCategories = [
@@ -1989,7 +2048,7 @@ export function ArochaProvider({ children }) {
     recipes, addRecipe,
     people, demographics, addPerson, updatePerson, deletePerson,
     medicineStatusFor, requireMedicine, medDoseToday, registerMedDose, medsLog,
-    hygieneDemand, addHygieneDeficitToRequirements, supplyDuration, recetario, kitchenPlan30,
+    hygieneDemand, addHygieneDeficitToRequirements, supplyDuration, recetario, ingredientCatalog, kitchenPlan30,
     expiringItems, buildWhatsAppReport,
     habitability, updateHabitability, updateBathroom, addBathroom, deleteBathroom, gasDaysLeft,
     logbook, addLogEntry,

@@ -103,8 +103,10 @@ export default function PsychologicalAssistance() {
               <label>Persona damnificada</label>
               <select value={personId} onChange={(e) => setPersonId(e.target.value)} required>
                 <option value="">-- Selecciona damnificado --</option>
-                {activePeople.map(p => (
-                  <option key={p.id} value={p.id}>{p.name} ({p.age} años) - Cód: {p.id.slice(-4)}</option>
+                {activePeople.map((p, index) => (
+                  // key compuesta: el dataset historico puede traer ids de persona repetidos
+                  // (ver seed_censo.js); el indice garantiza unicidad y evita el warning de React.
+                  <option key={`${p.id}-${index}`} value={p.id}>{p.name} ({p.age} años) - Cód: {p.id.slice(-4)}</option>
                 ))}
               </select>
             </div>

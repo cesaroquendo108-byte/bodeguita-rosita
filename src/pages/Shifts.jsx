@@ -72,7 +72,7 @@ export default function Shifts() {
           <tbody>
             {DAYS.map((day) => (
               <tr key={day}>
-                <td style={{ fontWeight: 700, color: 'var(--accent-light)' }}>{day}</td>
+                <td style={{ fontWeight: 700, color: 'var(--accent)' }}>{day}</td>
                 {SHIFT_TYPES.map((type) => {
                   const s = shiftFor(day, type);
                   return (

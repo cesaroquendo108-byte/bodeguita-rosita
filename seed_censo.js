@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { randomUUID } from 'crypto';
 import PocketBase from 'pocketbase';
 
 // Cargar variables de entorno
@@ -40,7 +41,10 @@ function generatePerson() {
   const lastName = randomChoice(LAST_NAMES);
   
   return {
-    id: `p${Date.now()}${Math.floor(Math.random()*1000)}`,
+    // Date.now() es constante dentro del bucle de seed y Math.random()*1000 solo da
+    // 1000 valores: con 60 personas colisiona casi seguro (paradoja del cumpleanos).
+    // randomUUID garantiza ids unicos aunque se generen en el mismo milisegundo.
+    id: `p${Date.now()}${randomUUID().replace(/-/g, '').slice(0, 12)}`,
     orgId: ORG,
     name: `${firstName} ${lastName}`,
     cedula: isAdult ? `V-${Math.floor(Math.random() * 20000000) + 10000000}` : '',

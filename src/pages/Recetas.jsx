@@ -19,10 +19,9 @@ function reqCategory(name) {
 }
 
 export default function Recetas() {
-  const { inventory, demographics, kitchenPlan30 } = useArocha();
-  const [recetario, setRecetario] = useState([]);
-  const [catalog, setCatalog] = useState([]);
-  const [loading, setLoading] = useState(true);
+  // recetario + catálogo vienen del contexto (cacheados en localStorage → apertura instantánea)
+  const { inventory, demographics, kitchenPlan30, recetario, ingredientCatalog: catalog } = useArocha();
+  const loading = false;
   const [tab, setTab] = useState('recetas');
   const [sel, setSel] = useState(null);
   const [catFilter, setCatFilter] = useState('Todas');
@@ -34,22 +33,6 @@ export default function Recetas() {
   const [aiBusy, setAiBusy] = useState(false);
   const [aiMsg, setAiMsg] = useState('');
   const [optCarbs, setOptCarbs] = useState(false);
-
-  useEffect(() => {
-    let alive = true;
-    (async () => {
-      try {
-        const load = async (name) => {
-          const r = await pb.collection('datasets').getList(1, 1, { filter: `orgId = "arocha-1" && name = "${name}"` });
-          return r.items.length ? (r.items[0].data || []) : [];
-        };
-        const [rec, cat] = await Promise.all([load('recetario'), load('ingredient_catalog')]);
-        if (alive) { setRecetario(rec); setCatalog(cat); }
-      } catch { /* sin sesión / sin datos */ }
-      finally { if (alive) setLoading(false); }
-    })();
-    return () => { alive = false; };
-  }, []);
 
   useEffect(() => { if (demographics?.total > 0) setComensales(demographics.total); }, [demographics?.total]);
 
