@@ -1,6 +1,8 @@
+import { useState } from 'react';
 import { useArocha } from './context/ArochaContext';
 import Sidebar from './components/Sidebar';
 import Login from './pages/Login';
+import Landing from './pages/Landing';
 import Dashboard from './pages/Dashboard';
 import Census from './pages/Census';
 import Recursos from './pages/Recursos';
@@ -16,8 +18,28 @@ import { sectionOf, SECTION_OF, REGULAR_SECTIONS } from './nav';
 
 export default function App() {
   const { user, view, role } = useArocha();
+  // Vista publica (sin sesion): landing -> login -> privacidad
+  const [publicView, setPublicView] = useState(() => (window.location.hash === '#/login' ? 'login' : 'landing'));
 
-  if (!user) return <Login />;
+  if (!user) {
+    if (publicView === 'login') return <Login onBack={() => setPublicView('landing')} />;
+    if (publicView === 'privacy') {
+      return (
+        <div style={{ minHeight: '100vh', background: 'var(--bg)', padding: '32px 16px' }}>
+          <div style={{ maxWidth: 800, margin: '0 auto 16px' }}>
+            <button
+              onClick={() => setPublicView('landing')}
+              style={{ background: 'none', border: 'none', color: 'var(--accent)', cursor: 'pointer', fontSize: '0.88rem', fontWeight: 600, padding: 0 }}
+            >
+              ← Volver a la pagina principal
+            </button>
+          </div>
+          <PrivacyPolicy />
+        </div>
+      );
+    }
+    return <Landing onEnter={() => setPublicView('login')} onPrivacy={() => setPublicView('privacy')} />;
+  }
 
   const section = sectionOf(view);
   // deep-link: si la vista es una vista antigua (ej. "inventory"), abrir esa pestaña
