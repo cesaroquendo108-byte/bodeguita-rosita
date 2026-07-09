@@ -3,7 +3,7 @@ import { useArocha } from '../context/ArochaContext';
 import { DAYS, MEALS } from '../data/mockData';
 
 export default function Planner() {
-  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role, recipes, addRecipe, inventory, supplyDuration } = useArocha();
+  const { planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, demographics, can, plannerLocked, togglePlannerLock, plannerEditable, role, recipes, addRecipe, inventory, supplyDuration, kitchenPlan30, importEconomicMenu } = useArocha();
   const [editingCell, setEditingCell] = useState(null);
   const [report, setReport] = useState(null);
   const [generated, setGenerated] = useState(0);
@@ -68,6 +68,18 @@ export default function Planner() {
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {plannerEditable && kitchenPlan30 && (
+            <button
+              className="btn-ghost"
+              title="Llena la semana con los 7 primeros días del plan económico del recetario (gramos por persona ya calculados con mermas)"
+              onClick={() => {
+                if (!window.confirm('Esto reemplaza el menú semanal actual con el menú ECONÓMICO del recetario profesional (7 días). ¿Continuar?')) return;
+                const res = importEconomicMenu();
+                if (res.ok) { setReport(null); window.alert(`✅ Menú económico cargado: ${res.count} comidas de la semana rematcheadas con el recetario real.`); }
+                else window.alert(`⚠️ ${res.error}`);
+              }}
+            >💰 Usar menú económico (recetario)</button>
+          )}
           {role === 'admin' && (
             <button className="btn-ghost" onClick={togglePlannerLock}>{plannerLocked ? '🔓 Desbloquear menú' : '🔒 Aprobar y bloquear menú'}</button>
           )}

@@ -7,6 +7,7 @@ import {
   mockPeople, mockActivities, mockHabitability, mockAssets, mockComplaints,
   RECIPES, HYGIENE_RATES, DAYS, MEALS, DEFAULT_ADMINS, nextBarcode, OWNER_EMAIL,
 } from '../data/mockData';
+import { perishTierOf, cycleStatus } from '../data/perishability';
 import pb, {
   pbUser, loginPassword, registerUser, loginGoogle as pbLoginGoogle, logoutPB,
   fetchRole, listRoles, setRole, removeRole,
@@ -995,7 +996,8 @@ export function ArochaProvider({ children }) {
       }
 
       // 2. Cruzar precios del scraper
-      if (Array.isArray(refugePrices) && refugePrices.length > 0) {
+      // price_locked = precio fijado a mano (fix_precios.js): el scraper NO lo pisa
+      if (Array.isArray(refugePrices) && refugePrices.length > 0 && !item.price_locked) {
         const itemNameNorm = norm(item.name);
         let matchedPriceItem = refugePrices.find(p => norm(p.item_name) === itemNameNorm);
 
@@ -1047,7 +1049,18 @@ export function ArochaProvider({ children }) {
           }
         }
 
-        if (matchedPriceItem) {
+        // Tope de sanidad: un precio de retail absurdo para la categoria es un
+        // falso positivo del fuzzy del scraper (ej. bolsas a $334) — se ignora.
+        const PRICE_CAPS = {
+          'Alimentos': 120, 'Hortalizas y Verduras': 80, 'Comida preparada': 50,
+          'Medicinas': 60, 'Insumos médicos': 200, 'Higiene': 40, 'Limpieza': 60,
+          'Químicos y Detergentes': 120, 'Contenedores y Desechos': 120,
+          'Artículos Personales': 60, 'Ropa': 40, 'Colchonetas': 80,
+          'Electrodomésticos': 1500, 'Mobiliario': 250, 'Oficina': 30,
+          'Iluminación': 60, 'Bebés': 60, 'Energía/Gas': 300, 'Juguetes': 40,
+        };
+        const cap = PRICE_CAPS[item.category] ?? 200;
+        if (matchedPriceItem && Number(matchedPriceItem.price_usd) <= cap) {
           updatedItem.price_usd = matchedPriceItem.price_usd;
           updatedItem.unitCost = matchedPriceItem.price_usd;
           updatedItem.price_source = matchedPriceItem.matched_on;
@@ -1343,15 +1356,20 @@ export function ArochaProvider({ children }) {
       return cpp > 0 ? cpp : (Number(r.totals?.costPerPortion) || 0);
     };
 
-    // Pools por rol de comida: baratos y viables primero, rotación para variedad
-    const pool = (cats, max, maxCpp = 99) => recetario
-      .filter((r) => cats.includes(r.category) && r.viability?.level !== 'Baja' && cppOf(r) > 0 && cppOf(r) <= maxCpp)
-      .sort((a, b) => cppOf(a) - cppOf(b)).slice(0, max);
-    const desayunos = pool(['desayunos'], 7);
-    const panes = pool(['panes'], 7, 0.6);
-    const almuerzos = pool(['aves', 'carnes', 'pescados', 'principales', 'cereales'], 14, 2.5);
-    const sopas = pool(['sopas y cremas'], 7, 1.2);
-    const cenas = pool(['ensaladas', 'cereales', 'sopas y cremas', 'desayunos'], 7, 1.2);
+    // Pools por rol de comida: MODO EXTRA ECONOMICO para refugio.
+    // Topes de costo por porcion agresivos; si un tope deja el pool vacio,
+    // cae a las 3 recetas mas baratas de la categoria para no romper el plan.
+    const pool = (cats, max, maxCpp = 99) => {
+      const viable = recetario.filter((r) => cats.includes(r.category) && r.viability?.level !== 'Baja' && cppOf(r) > 0);
+      const capped = viable.filter((r) => cppOf(r) <= maxCpp).sort((a, b) => cppOf(a) - cppOf(b)).slice(0, max);
+      if (capped.length) return capped;
+      return viable.sort((a, b) => cppOf(a) - cppOf(b)).slice(0, 3);
+    };
+    const desayunos = pool(['desayunos'], 6, 0.5);
+    const panes = pool(['panes'], 6, 0.35);
+    const almuerzos = pool(['aves', 'carnes', 'pescados', 'principales', 'cereales'], 10, 1.3);
+    const sopas = pool(['sopas y cremas'], 6, 0.9);
+    const cenas = pool(['ensaladas', 'cereales', 'sopas y cremas', 'desayunos'], 6, 0.65);
     if (!almuerzos.length && !desayunos.length) return null;
     const pick = (arr, i) => (arr.length ? arr[i % arr.length] : null);
 
@@ -1476,6 +1494,12 @@ export function ArochaProvider({ children }) {
       const units15 = gpu > 0 ? Math.ceil(buy15 / gpu) : null;
       const unitCost = Number(g.item.unitCost) || 0;
       const cpg = g.grams > 0 ? g.cost / g.grams : 0; // costo por gramo según recetario
+      // Perecibilidad: el stock objetivo es el CICLO del tier, no el mes completo.
+      // El factor de compra (mermas) se aplica a lo que falta del ciclo.
+      const buyFactor = g.grams > 0 ? g.buyGrams / g.grams : 1;
+      const cyc = cycleStatus({ name: g.item.name, dailyGrams: daily, stockGrams });
+      const buyCycleGrams = cyc.state === 'faltante' ? cyc.missingGrams * buyFactor : 0;
+      const unitsCycle = gpu > 0 ? Math.ceil(buyCycleGrams / gpu) : null;
       return {
         name: g.item.name, unit: g.item.unit, gpu, ingredients: g.ingredients,
         demand30: g.grams, daily, stock: Number(g.item.stock) || 0, stockGrams,
@@ -1483,6 +1507,9 @@ export function ArochaProvider({ children }) {
         buy15, buy30, units15, units30,
         cost15: units15 !== null && unitCost > 0 ? units15 * unitCost : buy15 * cpg,
         cost30: units30 !== null && unitCost > 0 ? units30 * unitCost : buy30 * cpg,
+        tier: cyc.tier, cycleState: cyc.state, targetGrams: cyc.targetGrams,
+        buyFactor, buyCycleGrams, unitsCycle,
+        costCycle: unitsCycle !== null && unitCost > 0 ? unitsCycle * unitCost : buyCycleGrams * cpg,
       };
     }).sort((a, b) => a.daysLeft - b.daysLeft);
 
@@ -1502,12 +1529,70 @@ export function ArochaProvider({ children }) {
       protPerPersonDay: days.reduce((s, d) => s + d.protPerPerson, 0) / 30,
       buyCost15: rows.reduce((s, r) => s + r.cost15, 0) + unmatchedRows.reduce((s, r) => s + r.cost30 / 2, 0),
       buyCost30: rows.reduce((s, r) => s + r.cost30, 0) + unmatchedRows.reduce((s, r) => s + r.cost30, 0),
+      // compra inmediata: solo lo que falta para cubrir el CICLO de cada tier
+      // (secos/congelados: mes completo; frescos: su semana) — sin sobre-stock perecedero
+      buyCostCycle: rows.reduce((s, r) => s + r.costCycle, 0),
+      faltantesCycle: rows.filter((r) => r.cycleState === 'faltante').length,
+      mermaRisk: rows.filter((r) => r.cycleState === 'merma').length,
       supplyDays: bottleneck ? bottleneck.daysLeft : 0,
       bottleneck,
       inBodegaCount: rows.length,
       unmatchedCount: unmatchedRows.length,
     };
   }, [recetario, inventory, demographics.total]);
+
+  // ---- Menu economico → planificador semanal ----
+  // Vuelca los primeros 7 dias del plan 30 dias (recetario real, modo extra
+  // economico) al planificador, creando recetas sinteticas con los gramos por
+  // persona ya explotados (sub-recetas resueltas). "Rematchea" el menu semanal.
+  const importEconomicMenu = useCallback(() => {
+    if (!kitchenPlan30) return { ok: false, error: 'El recetario profesional no está cargado.' };
+    const recById = new Map(recetario.map((r) => [r.id, r]));
+    const leafIngredients = (rid, scale, seen = new Set()) => {
+      const r = recById.get(rid);
+      if (!r || seen.has(rid)) return [];
+      const s2 = new Set(seen); s2.add(rid);
+      const out = [];
+      for (const ing of (r.ingredients || [])) {
+        if (ing.isInternalRef) continue;
+        if (/\b(agua|water|hielo|ice)\b/.test(norm(ing.name))) continue;
+        const grams = (Number(ing.netRawGrams) || 0) * scale;
+        if (ing.isSubRecipe && ing.subRecipeId && recById.has(ing.subRecipeId)) {
+          out.push(...leafIngredients(ing.subRecipeId, grams / (recById.get(ing.subRecipeId).totals?.yieldGrams || 1000), s2));
+        } else if (grams > 0) {
+          out.push({ name: ing.name, grams });
+        }
+      }
+      return out;
+    };
+    const newRecipes = [];
+    const cells = {};
+    kitchenPlan30.days.slice(0, 7).forEach((d, di) => {
+      d.meals.forEach((m) => {
+        if (!m.recipes.length) return;
+        const id = `eco-${di}-${norm(m.meal)}`;
+        const merged = new Map();
+        m.recipes.forEach((r) => {
+          leafIngredients(r.id, 1 / Math.max(1, r.portions || 1)).forEach((ing) => {
+            const k = norm(ing.name);
+            const e = merged.get(k) || { name: ing.name, grams: 0 };
+            e.grams += ing.grams;
+            merged.set(k, e);
+          });
+        });
+        const ingredients = [...merged.values()]
+          .map((i) => ({ name: i.name, grams: Math.round(i.grams * 10) / 10 }))
+          .filter((i) => i.grams > 0);
+        if (!ingredients.length) return;
+        newRecipes.push({ id, name: `💰 ${m.recipes.map((r) => r.name).join(' + ')}`, ingredients, economic: true });
+        cells[`${DAYS[di]}|${m.meal}`] = { recipeId: id };
+      });
+    });
+    if (!newRecipes.length) return { ok: false, error: 'El plan económico no tiene recetas.' };
+    setRecipes((prev) => [...prev.filter((r) => !r.economic), ...newRecipes]);
+    setPlanner(cells);
+    return { ok: true, count: newRecipes.length };
+  }, [kitchenPlan30, recetario, setRecipes, setPlanner]);
 
   // ---- Calculadora de Duración de Abastecimiento ----
   const supplyDuration = useMemo(() => {
@@ -2049,6 +2134,7 @@ export function ArochaProvider({ children }) {
     people, demographics, addPerson, updatePerson, deletePerson,
     medicineStatusFor, requireMedicine, medDoseToday, registerMedDose, medsLog,
     hygieneDemand, addHygieneDeficitToRequirements, supplyDuration, recetario, ingredientCatalog, kitchenPlan30,
+    importEconomicMenu,
     expiringItems, buildWhatsAppReport,
     habitability, updateHabitability, updateBathroom, addBathroom, deleteBathroom, gasDaysLeft,
     logbook, addLogEntry,

@@ -64,6 +64,17 @@ export async function listRoles() {
   return res.map((r) => ({ id: r.id, email: r.email, role: r.role }));
 }
 
+/** Todas las cuentas registradas en la app (coleccion users). */
+export async function listUsers() {
+  const res = await pb.collection('users').getFullList({ sort: 'email' });
+  return res.map((u) => ({
+    id: u.id,
+    email: (u.email || '').toLowerCase(),
+    name: u.name || '',
+    created: (u.created || '').slice(0, 10),
+  }));
+}
+
 export async function setRole(email, role) {
   const e = email.toLowerCase().trim();
   const existing = await pb.collection('admins').getList(1, 1, { filter: `email = "${e.replace(/"/g, '')}"` });

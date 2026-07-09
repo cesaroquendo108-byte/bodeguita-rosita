@@ -1,13 +1,42 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { ROLES, DEFAULT_ADMINS } from '../data/mockData';
+import { listUsers } from '../pocketbase';
 
 export default function Roles() {
   const { rolesList, refreshRoles, assignRole, revokeRole, canManageRoles, connected } = useArocha();
   const [form, setForm] = useState({ email: '', role: 'collaborator' });
   const [msg, setMsg] = useState('');
+  const [users, setUsers] = useState([]);
+  const [usersError, setUsersError] = useState('');
 
   useEffect(() => { refreshRoles(); }, [refreshRoles]);
+  useEffect(() => {
+    let alive = true;
+    listUsers()
+      .then((u) => { if (alive) { setUsers(u); setUsersError(''); } })
+      .catch((e) => { if (alive) setUsersError(e?.message || 'No se pudo leer la lista de cuentas.'); });
+    return () => { alive = false; };
+  }, [rolesList]);
+
+  // Union de cuentas registradas (users) + roles asignados (admins):
+  // asi se ve TODO el que se ha registrado en la app, tenga rol o no.
+  const personal = useMemo(() => {
+    const roleByEmail = new Map(rolesList.map((r) => [String(r.email).toLowerCase(), r.role]));
+    const seen = new Set();
+    const rows = users.map((u) => {
+      const email = u.email;
+      seen.add(email);
+      const role = DEFAULT_ADMINS.includes(email) ? 'admin' : (roleByEmail.get(email) || 'regular');
+      return { key: u.id, email, name: u.name, created: u.created, role, registered: true, hasAssignment: roleByEmail.has(email) };
+    });
+    // roles asignados a correos que aun no se registran
+    rolesList.forEach((r) => {
+      const email = String(r.email).toLowerCase();
+      if (!seen.has(email)) rows.push({ key: r.id || email, email, name: '', created: '', role: r.role, registered: false, hasAssignment: true });
+    });
+    return rows.sort((a, b) => a.email.localeCompare(b.email));
+  }, [users, rolesList]);
 
   if (!canManageRoles) {
     return <div className="panel"><p className="empty-state">🔒 Solo los Administradores gestionan el personal.</p></div>;
@@ -68,20 +97,36 @@ export default function Roles() {
       </div>
 
       <div className="panel">
-        <h3 className="panel-title">👥 Personal registrado</h3>
+        <h3 className="panel-title">👥 Personal registrado ({personal.length})</h3>
+        {usersError && (
+          <p style={{ color: 'var(--medium)', fontSize: '0.78rem', marginBottom: 10 }}>
+            ⚠ No se pudo leer la lista completa de cuentas ({usersError}); se muestran solo los roles asignados.
+          </p>
+        )}
         <div className="table-wrap">
           <table className="data">
-            <thead><tr><th>Correo</th><th>Rol</th><th /></tr></thead>
+            <thead><tr><th>Correo / Cuenta</th><th>Registro</th><th>Rol</th><th /></tr></thead>
             <tbody>
-              {rolesList.length === 0 ? (
-                <tr><td colSpan="3" className="empty-state">Sin registros (o sin conexión al servidor).</td></tr>
-              ) : rolesList.map((r) => (
-                <tr key={r.id || r.email}>
-                  <td style={{ fontWeight: 600 }}>{r.email} {DEFAULT_ADMINS.includes(r.email) && '⭐'}</td>
-                  <td><span className={`badge ${r.role === 'admin' ? 'critico' : r.role === 'collaborator' ? 'alto' : 'bajo'}`} style={{ textTransform: 'none' }}>{ROLES[r.role]?.label || r.role}</span></td>
+              {personal.length === 0 ? (
+                <tr><td colSpan="4" className="empty-state">Sin registros (o sin conexión al servidor).</td></tr>
+              ) : personal.map((p) => (
+                <tr key={p.key}>
+                  <td style={{ fontWeight: 600 }}>
+                    {p.email || p.name || '(sin correo visible)'} {DEFAULT_ADMINS.includes(p.email) && '⭐'}
+                    {p.name && p.email && <div style={{ fontSize: '0.72rem', color: 'var(--text-3)', fontWeight: 400 }}>{p.name}</div>}
+                  </td>
+                  <td style={{ fontSize: '0.78rem' }}>
+                    {p.registered
+                      ? <span title={p.created ? `Cuenta creada el ${p.created}` : ''}>✅ Con cuenta{p.created ? ` · ${p.created}` : ''}</span>
+                      : <span style={{ color: 'var(--text-3)' }}>⏳ Rol asignado, aún sin registrarse</span>}
+                  </td>
+                  <td><span className={`badge ${p.role === 'admin' ? 'critico' : p.role === 'collaborator' ? 'alto' : 'bajo'}`} style={{ textTransform: 'none' }}>{ROLES[p.role]?.label || p.role}</span></td>
                   <td>
-                    {!DEFAULT_ADMINS.includes(r.email) && (
-                      <button className="btn-sm btn-delete" onClick={() => revokeRole(r.email)}>🗑️ Quitar</button>
+                    {!DEFAULT_ADMINS.includes(p.email) && p.hasAssignment && (
+                      <button className="btn-sm btn-delete" title="Quita el rol asignado (la cuenta vuelve a Regular)" onClick={() => revokeRole(p.email)}>🗑️ Quitar rol</button>
+                    )}
+                    {!DEFAULT_ADMINS.includes(p.email) && !p.hasAssignment && p.registered && (
+                      <button className="btn-sm btn-edit" title="Promover a Colaborador" onClick={() => assignRole(p.email, 'collaborator')}>✏️ Hacer colaborador</button>
                     )}
                   </td>
                 </tr>
@@ -90,7 +135,7 @@ export default function Roles() {
           </table>
         </div>
         <p style={{ color: 'var(--text-3)', fontSize: '0.76rem', marginTop: 10 }}>
-          ⭐ = administradores raíz (no se pueden quitar). Los usuarios sin rol asignado son Regulares (solo lectura).
+          ⭐ = administradores raíz (no se pueden quitar). Aquí aparece <b>toda cuenta registrada en la app</b>; los que no tienen rol asignado entran como Regulares (solo lectura).
         </p>
       </div>
     </>
