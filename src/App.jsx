@@ -17,7 +17,7 @@ import PrivacyPolicy from './pages/PrivacyPolicy';
 import { sectionOf, SECTION_OF, REGULAR_SECTIONS } from './nav';
 
 export default function App() {
-  const { user, view, role } = useArocha();
+  const { user, view, role, canSeeSection } = useArocha();
   // Vista publica (sin sesion): landing -> login -> privacidad
   const [publicView, setPublicView] = useState(() => (window.location.hash === '#/login' ? 'login' : 'landing'));
 
@@ -46,7 +46,10 @@ export default function App() {
   const initial = SECTION_OF[view] ? view : undefined;
 
   const isRegular = role === 'regular';
-  const activeSection = isRegular && !REGULAR_SECTIONS.includes(section) && section !== 'privacy' ? 'personas' : section;
+  let activeSection = isRegular && !REGULAR_SECTIONS.includes(section) && section !== 'privacy' ? 'personas' : section;
+  // Config del backoffice: si la sección está deshabilitada o restringida por acceso, redirigir
+  const GATED = ['recursos', 'cocina', 'finanzas', 'operacion', 'bienestar', 'personal'];
+  if (GATED.includes(activeSection) && !canSeeSection(activeSection)) activeSection = 'dashboard';
 
   return (
     <div className="shell">

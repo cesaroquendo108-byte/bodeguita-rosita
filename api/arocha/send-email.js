@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { checkApiKey, cors } from '../_lib/pb.js';
+import { checkApiKey, cors, logApi } from '../_lib/pb.js';
 
 const PB_URL = process.env.AROCHA_PB_URL || 'https://pb.157.173.104.214.nip.io';
 
@@ -28,6 +28,7 @@ async function verifyPbToken(authToken) {
 export default async function handler(req, res) {
   cors(res);
   if (req.method === 'OPTIONS') return res.status(204).end();
+  logApi(req, res);
 
   // Auth: API key (bot) o token PB (app)
   let pbToken = null;

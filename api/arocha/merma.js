@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { cors } from '../_lib/pb.js';
+import { cors, logApi } from '../_lib/pb.js';
 
 /**
  * Estima el FACTOR DE CORRECCIÓN culinario (merma de habilitación) de un ingrediente
@@ -15,6 +15,7 @@ const cache = new Map();
 export default async function handler(req, res) {
   cors(res);
   if (req.method === 'OPTIONS') return res.status(204).end();
+  logApi(req, res);
   const ingredient = String(req.query.ingredient || '').trim();
   if (!ingredient) return res.status(400).json({ ok: false, error: 'Falta ?ingredient' });
 

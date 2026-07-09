@@ -1,4 +1,4 @@
-import { pbAuth, loadDataset, checkApiKey, cors } from '../_lib/pb.js';
+import { pbAuth, loadDataset, checkApiKey, cors, logApi } from '../_lib/pb.js';
 
 /**
  * API de Refugiados de Arocha (datos del censo, para integraciones y correos).
@@ -12,6 +12,7 @@ import { pbAuth, loadDataset, checkApiKey, cors } from '../_lib/pb.js';
 export default async function handler(req, res) {
   cors(res);
   if (req.method === 'OPTIONS') return res.status(204).end();
+  logApi(req, res);
   if (req.method !== 'GET') return res.status(405).json({ ok: false, error: 'Solo GET.' });
   if (!checkApiKey(req)) return res.status(401).json({ ok: false, error: 'API key inválida o ausente.' });
 

@@ -50,6 +50,37 @@ export function cors(res) {
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, x-api-key');
 }
 
+// Registro best-effort de la request en el dataset api_log (para la analítica del
+// backoffice). No bloquea ni rompe el handler; se dispara al terminar la respuesta.
+async function appendApiLog(rec) {
+  try {
+    const token = await pbAuth();
+    const { id, data } = await loadDataset(token, 'api_log', []);
+    const arr = (Array.isArray(data) ? data : []).slice(-1999);
+    arr.push(rec);
+    await saveDataset(token, 'api_log', id, arr);
+  } catch { /* best-effort: nunca afecta la respuesta */ }
+}
+
+export function logApi(req, res, meta = {}) {
+  if (req.method === 'OPTIONS') return; // no registrar preflights
+  const start = Date.now();
+  const path = String(req.url || '').split('?')[0];
+  res.on('finish', () => {
+    const ua = String(req.headers['user-agent'] || '');
+    appendApiLog({
+      ts: new Date().toISOString(),
+      method: req.method,
+      path,
+      status: res.statusCode,
+      ms: Date.now() - start,
+      actor: meta.actor || (checkApiKey(req) ? 'api-key' : 'anon'),
+      platform: /bot|curl|node|python|axios|okhttp/i.test(ua) ? 'automatizacion' : 'navegador',
+      ua: ua.slice(0, 80),
+    });
+  });
+}
+
 export const norm = (s) => String(s || '').toLowerCase()
   .replace(/[áàâä]/g, 'a').replace(/[éèêë]/g, 'e').replace(/[íìîï]/g, 'i')
   .replace(/[óòôö]/g, 'o').replace(/[úùûü]/g, 'u').replace(/ñ/g, 'n')

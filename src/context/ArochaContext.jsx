@@ -804,22 +804,36 @@ export function ArochaProvider({ children }) {
   // Cacheados en localStorage: se muestran al instante y se revalidan en segundo plano.
   const [recetario, setRecetario] = useLocalStorage('arocha2_recetario', []);
   const [ingredientCatalog, setIngredientCatalog] = useLocalStorage('arocha2_ingredient_catalog', []);
+  // Config de secciones (visibilidad/acceso) administrada desde el backoffice.
+  const [sectionsConfig, setSectionsConfig] = useLocalStorage('arocha2_sections_config', []);
   useEffect(() => {
     if (!pbAuth?.id) return;
     let alive = true;
     (async () => {
       try {
-        const [rec, cat] = await Promise.all([
+        const [rec, cat, sec] = await Promise.all([
           loadDataset(ORG.id, 'recetario'),
           loadDataset(ORG.id, 'ingredient_catalog'),
+          loadDataset(ORG.id, 'sections_config'),
         ]);
         if (!alive) return;
         if (Array.isArray(rec) && rec.length) setRecetario(rec);
         if (Array.isArray(cat) && cat.length) setIngredientCatalog(cat);
-      } catch { /* sin recetario cargado; se conserva la caché */ }
+        if (Array.isArray(sec)) setSectionsConfig(sec);
+      } catch { /* sin datos; se conserva la caché */ }
     })();
     return () => { alive = false; };
   }, [pbAuth?.id]);
+
+  // ¿El rol actual puede ver una sección, según la config del backoffice?
+  const canSeeSection = useCallback((key) => {
+    const cfg = (sectionsConfig || []).find((s) => s.key === key);
+    if (!cfg) return true; // sin config = visible (comportamiento por defecto)
+    if (cfg.enabled === false) return false;
+    const rank = { regular: 0, collaborator: 1, admin: 2 };
+    const need = { all: 0, collaborator: 1, admin: 2 }[cfg.access || 'all'];
+    return (rank[role] ?? 0) >= need;
+  }, [sectionsConfig, role]);
 
   // Precio de mercado por unidad derivado del catálogo profesional (respaldo cuando
   // el scraper no cubre el ítem). Devuelve USD por "unidad de compra" del inventario.
@@ -2134,6 +2148,7 @@ export function ArochaProvider({ children }) {
     people, demographics, addPerson, updatePerson, deletePerson,
     medicineStatusFor, requireMedicine, medDoseToday, registerMedDose, medsLog,
     hygieneDemand, addHygieneDeficitToRequirements, supplyDuration, recetario, ingredientCatalog, kitchenPlan30,
+    sectionsConfig, canSeeSection,
     importEconomicMenu,
     expiringItems, buildWhatsAppReport,
     habitability, updateHabitability, updateBathroom, addBathroom, deleteBathroom, gasDaysLeft,

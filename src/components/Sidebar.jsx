@@ -12,12 +12,14 @@ export const NAV_ITEMS = [
 ];
 
 export default function Sidebar() {
-  const { view, navigate, user, logout, role, canManageRoles, connected, online, syncState, syncMessage } = useArocha();
+  const { view, navigate, user, logout, role, canManageRoles, canSeeSection, connected, online, syncState, syncMessage } = useArocha();
   const roleLabel = { admin: '👑 Administrador', collaborator: '✏️ Colaborador', regular: '👁️ Regular' }[role];
   let items = canManageRoles ? [...NAV_ITEMS, { id: 'personal', label: 'Personal', ico: '🔑', full: 'Personal y Roles' }] : NAV_ITEMS;
   if (role === 'regular') {
     items = items.filter((item) => REGULAR_SECTIONS.includes(item.id));
   }
+  // Config del backoffice: ocultar secciones deshabilitadas o de acceso restringido
+  items = items.filter((item) => canSeeSection(item.id));
   const activeSection = sectionOf(view);
 
   const getFullLabel = (item) => item.full || item.label;

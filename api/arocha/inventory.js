@@ -1,4 +1,4 @@
-import { pbAuth, loadDataset, saveDataset, checkApiKey, cors, norm, nextBarcode } from '../_lib/pb.js';
+import { pbAuth, loadDataset, saveDataset, checkApiKey, cors, norm, nextBarcode, logApi } from '../_lib/pb.js';
 
 /**
  * API de Inventario de Arocha (para entes externos y el OpenClaw del refugio).
@@ -10,6 +10,7 @@ import { pbAuth, loadDataset, saveDataset, checkApiKey, cors, norm, nextBarcode 
 export default async function handler(req, res) {
   cors(res);
   if (req.method === 'OPTIONS') return res.status(204).end();
+  logApi(req, res);
   if (!checkApiKey(req)) return res.status(401).json({ ok: false, error: 'API key inválida o ausente.' });
 
   let token;

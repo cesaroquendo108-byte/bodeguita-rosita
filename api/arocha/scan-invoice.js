@@ -1,5 +1,5 @@
 import axios from 'axios';
-import { pbAuth, loadDataset, saveDataset, checkApiKey, cors, norm, nextBarcode } from '../_lib/pb.js';
+import { pbAuth, loadDataset, saveDataset, checkApiKey, cors, norm, nextBarcode, logApi } from '../_lib/pb.js';
 
 /**
  * Escaneo de facturas / notas de entrega con IA (Gemini via OpenRouter).
@@ -39,6 +39,7 @@ function extractJson(text) {
 export default async function handler(req, res) {
   cors(res);
   if (req.method === 'OPTIONS') return res.status(204).end();
+  logApi(req, res);
   if (req.method !== 'POST') return res.status(405).json({ ok: false, error: 'Solo POST.' });
 
   const key = process.env.OPENROUTER_API_KEY;
