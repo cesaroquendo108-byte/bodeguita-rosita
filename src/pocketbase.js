@@ -1,4 +1,6 @@
 import PocketBase from 'pocketbase';
+import { Capacitor } from '@capacitor/core';
+import { Browser } from '@capacitor/browser';
 
 /**
  * Backend auto-alojado en el VPS (PocketBase detras de Caddy con HTTPS).
@@ -28,10 +30,30 @@ export async function registerUser(name, email, password) {
 
 export async function loginGoogle() {
   // Requiere Client ID/Secret de Google en el panel de PocketBase (Auth providers)
+  const isNative = Capacitor.isNativePlatform();
   try {
-    const auth = await pb.collection('users').authWithOAuth2({ provider: 'google' });
+    const auth = await pb.collection('users').authWithOAuth2({
+      provider: 'google',
+      // En el APK: abrir el OAuth en una Custom Tab SUPERPUESTA (Capacitor Browser).
+      // Con window.open el WebView se va a segundo plano, Android lo pausa y el
+      // mensaje realtime que completa el login se pierde ("Failed to authenticate").
+      ...(isNative
+        ? { urlCallback: async (url) => { await Browser.open({ url }); } }
+        : {}),
+    });
+    if (isNative) { try { await Browser.close(); } catch { /* ya cerrada */ } }
+    // Las cuentas creadas por OAuth nacen con emailVisibility=false y sin nombre:
+    // el panel de Personal las ve como "(sin correo visible)". Se auto-repara aqui.
+    try {
+      const rec = auth.record;
+      const patch = {};
+      if (!rec.emailVisibility) patch.emailVisibility = true;
+      if (!rec.name && auth.meta?.name) patch.name = auth.meta.name;
+      if (Object.keys(patch).length) await pb.collection('users').update(rec.id, patch);
+    } catch { /* cosmetico: no bloquea el login */ }
     return auth.record;
   } catch (e) {
+    if (isNative) { try { await Browser.close(); } catch { /* noop */ } }
     const msg = String(e?.message || '');
     // Blindaje ante desajustes de formato SDK<->servidor (authProviders vs oauth2.providers)
     if (/providers|oauth2|undefined/i.test(msg)) {

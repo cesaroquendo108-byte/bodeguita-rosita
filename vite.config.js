@@ -11,11 +11,15 @@ export default defineConfig({
       manifest: {
         name: 'Refugio Arocha',
         short_name: 'Arocha',
-        description: 'Sistema de control logístico de refugios',
-        theme_color: '#090c10',
-        background_color: '#090c10',
+        description: 'Gestión digna de refugios en emergencia',
+        theme_color: '#F7F3F2',
+        background_color: '#F7F3F2',
         display: 'standalone',
-        icons: [],
+        icons: [
+          { src: '/img/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/img/icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/img/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+        ],
       },
       workbox: {
         // Precache SOLO de assets con hash (inmutables). El index.html NO se

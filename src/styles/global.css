@@ -554,3 +554,30 @@ table.data tr:hover td { background: var(--accent-light); background: rgba(0, 11
     display: none !important;
   }
 }
+
+/* ============ Optimizacion iPhone / Safari iOS ============ */
+/* dvh: el 100vh de iOS incluye la barra de Safari y corta el layout */
+body { min-height: 100dvh; -webkit-tap-highlight-color: transparent; }
+.shell { min-height: 100dvh; }
+.sidebar { height: 100dvh; }
+.login-screen { min-height: 100dvh; }
+
+/* Notch / isla dinamica: respetar las zonas seguras en horizontal y arriba */
+.main { padding-left: max(0px, env(safe-area-inset-left)); padding-right: max(0px, env(safe-area-inset-right)); }
+@media (max-width: 860px) {
+  .main { padding-top: max(0px, env(safe-area-inset-top)); }
+
+  /* iOS Safari hace ZOOM al enfocar cualquier control con fuente < 16px.
+     En movil forzamos 16px en todos los controles para eliminar el zoom-salto. */
+  .field input, .field select, .field textarea,
+  input, select, textarea { font-size: 16px !important; }
+
+  /* Momentum scroll suave en tablas y paneles con overflow */
+  .table-wrap { -webkit-overflow-scrolling: touch; }
+}
+
+/* Toques mas comodos en iOS: area minima de 44px en botones de accion */
+@media (pointer: coarse) {
+  .btn-primary, .btn-ghost, .btn-sm { min-height: 44px; }
+  .btn-sm { min-height: 38px; }
+}

@@ -2,6 +2,7 @@ import { useState, useMemo } from 'react';
 import { useArocha } from '../context/ArochaContext';
 import { SEXES, CONDITIONS, PRESENCE, SCHOOLING, EMPLOYMENT, SKILL_CLUSTERS } from '../data/mockData';
 import VenezuelaSelectors from '../components/VenezuelaSelectors';
+import ImportExcel from '../components/ImportExcel';
 import { exportToCSV, exportToExcel } from '../utils/csv';
 
 const compressImage = (file, maxWidth, maxHeight, quality = 0.75) => {
@@ -48,6 +49,7 @@ export default function Census() {
   const [form, setForm] = useState(EMPTY);
   const [editing, setEditing] = useState(null);
   const [showForm, setShowForm] = useState(false);
+  const [showImport, setShowImport] = useState(false);
   const [query, setQuery] = useState('');
   const [required, setRequired] = useState({});
   const [passForm, setPassForm] = useState(null); // { childId }
@@ -257,6 +259,11 @@ export default function Census() {
           <button className="btn-ghost" onClick={exportCensus}>📥 Exportar CSV</button>
           <button className="btn-ghost" onClick={exportCensusExcel}>📥 Exportar Excel</button>
           {can('census.add') && (
+            <button className="btn-ghost" onClick={() => setShowImport(!showImport)}>
+              {showImport ? '✕ Cerrar importador' : '📄 Importar Excel'}
+            </button>
+          )}
+          {can('census.add') && (
             <button className="btn-primary" onClick={() => { setShowForm(!showForm); setEditing(null); setForm(EMPTY); setRedAyudaAlert(null); setCedulaLookup((s) => ({ ...s, msg: '', ok: false })); }}>
               {showForm ? '✕ Cerrar' : '+ Registrar persona'}
             </button>
@@ -272,6 +279,8 @@ export default function Census() {
         <div className="stat-card"><span className="ico">🎒</span><div className="num" style={{ color: D.unschooledMinors.length ? 'var(--critical)' : 'var(--low)' }}>{D.unschooledMinors.length}</div><div className="lbl">Desescolarizados</div><div className="extra">coordinar tutoría</div></div>
         <div className="stat-card"><span className="ico">🚑</span><div className="num" style={{ color: D.medicalAlerts.length ? 'var(--critical)' : 'var(--low)' }}>{D.medicalAlerts.length}</div><div className="lbl">Alertas médicas</div><div className="extra">con medicamentos</div></div>
       </div>
+
+      {showImport && can('census.add') && <ImportExcel onClose={() => setShowImport(false)} />}
 
       {overduePasses.length > 0 && (
         <div className="panel" style={{ borderColor: 'var(--critical)' }}>

@@ -122,11 +122,19 @@ export default function Roles() {
                   </td>
                   <td><span className={`badge ${p.role === 'admin' ? 'critico' : p.role === 'collaborator' ? 'alto' : 'bajo'}`} style={{ textTransform: 'none' }}>{ROLES[p.role]?.label || p.role}</span></td>
                   <td>
-                    {!DEFAULT_ADMINS.includes(p.email) && p.hasAssignment && (
-                      <button className="btn-sm btn-delete" title="Quita el rol asignado (la cuenta vuelve a Regular)" onClick={() => revokeRole(p.email)}>🗑️ Quitar rol</button>
-                    )}
-                    {!DEFAULT_ADMINS.includes(p.email) && !p.hasAssignment && p.registered && (
-                      <button className="btn-sm btn-edit" title="Promover a Colaborador" onClick={() => assignRole(p.email, 'collaborator')}>✏️ Hacer colaborador</button>
+                    {!p.email ? (
+                      <span style={{ fontSize: '0.72rem', color: 'var(--text-3)' }} title="La cuenta se creó con el correo oculto (típico de Google). Pídele que inicie sesión de nuevo: el sistema lo repara solo.">
+                        🔒 correo oculto — que vuelva a iniciar sesión
+                      </span>
+                    ) : (
+                      <>
+                        {!DEFAULT_ADMINS.includes(p.email) && p.hasAssignment && (
+                          <button className="btn-sm btn-delete" title="Quita el rol asignado (la cuenta vuelve a Regular)" onClick={() => revokeRole(p.email)}>🗑️ Quitar rol</button>
+                        )}
+                        {!DEFAULT_ADMINS.includes(p.email) && !p.hasAssignment && p.registered && (
+                          <button className="btn-sm btn-edit" title="Promover a Colaborador" onClick={() => assignRole(p.email, 'collaborator')}>✏️ Hacer colaborador</button>
+                        )}
+                      </>
                     )}
                   </td>
                 </tr>

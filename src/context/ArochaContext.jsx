@@ -928,6 +928,31 @@ export function ArochaProvider({ children }) {
   const addPerson = useCallback((p) => {
     setPeople((prev) => [{ presence: 'Presente', schooling: 'No aplica', employment: 'No aplica', skills: 'Sin experiencia técnica', email: '', state: 'Miranda', municipality: 'Sucre', parish: 'Petare', ...p, id: makeId('p'), orgId: ORG.id, age: Number(p.age) || 0 }, ...prev]);
   }, [setPeople]);
+  // Importacion masiva (Excel de instituciones): dedupe por cedula y,
+  // si la fila no trae cedula, por nombre normado. Devuelve el resumen.
+  const addPeopleBulk = useCallback((list) => {
+    const byCi = new Set(people.map((p) => String(p.ci || '').replace(/\D/g, '')).filter(Boolean));
+    const byName = new Set(people.map((p) => norm(p.name)));
+    const nuevos = [];
+    let skipped = 0;
+    for (const raw of list) {
+      const ci = String(raw.ci || '').replace(/\D/g, '');
+      const nameKey = norm(raw.name);
+      if ((ci && byCi.has(ci)) || (!ci && byName.has(nameKey))) { skipped++; continue; }
+      nuevos.push({
+        presence: 'Presente', schooling: 'No aplica', employment: 'No aplica',
+        skills: 'Sin experiencia técnica', email: '', state: 'Miranda',
+        municipality: 'Sucre', parish: 'Petare', condition: 'Ninguna',
+        medication: 'Ninguna', sex: 'Sin determinar',
+        ...raw, ci, id: makeId('p'), orgId: ORG.id, age: Number(raw.age) || 0,
+        importSource: 'excel',
+      });
+      if (ci) byCi.add(ci);
+      byName.add(nameKey);
+    }
+    if (nuevos.length) setPeople((prev) => [...nuevos, ...prev]);
+    return { added: nuevos.length, skipped };
+  }, [people, setPeople]);
   const updatePerson = useCallback((id, patch) => {
     setPeople((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
   }, [setPeople]);
@@ -2206,7 +2231,7 @@ export function ArochaProvider({ children }) {
     requirements, addRequirement, updateRequirement, deleteRequirement, findDuplicateRequirement,
     planner, setMeal, verifyWeeklySupply, createRequirementsFromReport, plannerLocked, togglePlannerLock,
     recipes, addRecipe,
-    people, demographics, addPerson, updatePerson, deletePerson,
+    people, demographics, addPerson, addPeopleBulk, updatePerson, deletePerson,
     medicineStatusFor, requireMedicine, medDoseToday, registerMedDose, medsLog,
     hygieneDemand, addHygieneDeficitToRequirements, supplyDuration, recetario, ingredientCatalog, kitchenPlan30,
     sectionsConfig, canSeeSection,
