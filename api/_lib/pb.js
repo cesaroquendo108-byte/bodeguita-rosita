@@ -3,6 +3,7 @@
  * en PocketBase del VPS). Archivos bajo /api/_lib no se exponen como rutas.
  */
 import axios from 'axios';
+import { waitUntil } from '@vercel/functions';
 
 const PB_URL = process.env.AROCHA_PB_URL || 'https://pb.157.173.104.214.nip.io';
 const ORG = 'arocha-1';
@@ -66,19 +67,32 @@ export function logApi(req, res, meta = {}) {
   if (req.method === 'OPTIONS') return; // no registrar preflights
   const start = Date.now();
   const path = String(req.url || '').split('?')[0];
-  res.on('finish', () => {
-    const ua = String(req.headers['user-agent'] || '');
-    appendApiLog({
-      ts: new Date().toISOString(),
-      method: req.method,
-      path,
-      status: res.statusCode,
-      ms: Date.now() - start,
-      actor: meta.actor || (checkApiKey(req) ? 'api-key' : 'anon'),
-      platform: /bot|curl|node|python|axios|okhttp/i.test(ua) ? 'automatizacion' : 'navegador',
-      ua: ua.slice(0, 80),
-    });
-  });
+  const origEnd = res.end.bind(res);
+  let logged = false;
+  // Interceptar res.end para capturar el estado final y encolar el registro CON
+  // waitUntil: en serverless la función se congela al responder, así que hay que
+  // mantenerla viva hasta que el escrito a PocketBase termine.
+  res.end = (...args) => {
+    if (!logged) {
+      logged = true;
+      try {
+        const ua = String(req.headers['user-agent'] || '');
+        const rec = {
+          ts: new Date().toISOString(),
+          method: req.method,
+          path,
+          status: res.statusCode,
+          ms: Date.now() - start,
+          actor: meta.actor || (checkApiKey(req) ? 'api-key' : 'anon'),
+          platform: /bot|curl|node|python|axios|okhttp/i.test(ua) ? 'automatizacion' : 'navegador',
+          ua: ua.slice(0, 80),
+        };
+        const p = appendApiLog(rec);
+        try { waitUntil(p); } catch { /* sin runtime fluido: best-effort */ }
+      } catch { /* nunca afecta la respuesta */ }
+    }
+    return origEnd(...args);
+  };
 }
 
 export const norm = (s) => String(s || '').toLowerCase()
