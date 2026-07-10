@@ -12,6 +12,7 @@ import Operacion from './pages/Operacion';
 import Bienestar from './pages/Bienestar';
 import Roles from './pages/Roles';
 import OnboardingTutorial from './components/OnboardingTutorial';
+import MobileShell from './components/MobileShell';
 import Footer from './components/Footer';
 import PrivacyPolicy from './pages/PrivacyPolicy';
 import { sectionOf, SECTION_OF, REGULAR_SECTIONS } from './nav';
@@ -71,6 +72,7 @@ export default function App() {
         </div>
       </main>
       <OnboardingTutorial />
+      <MobileShell />
     </div>
   );
 }

@@ -868,19 +868,30 @@ export function ArochaProvider({ children }) {
   useEffect(() => {
     let alive = true;
     const load = async () => {
-      const urls = ['/api/rates', 'https://arocha.vercel.app/api/rates'];
+      // En el APK la ruta relativa no existe (no hay serverless local); el
+      // dominio absoluto es el que responde (ya con CORS). Se prueban ambos.
+      const urls = ['https://arocha.vercel.app/api/rates', '/api/rates'];
       for (const u of urls) {
         try {
           const r = await fetch(u, { signal: AbortSignal.timeout(8000) });
           if (!r.ok) continue;
           const data = await r.json();
-          if (alive && data.rate) { setRates({ ...data, manual: false }); return; }
+          if (alive && data.rate) {
+            setRates({ ...data, manual: false });
+            // recordar la ultima tasa real para el modo sin conexion
+            try { localStorage.setItem('arocha2_last_rate', JSON.stringify({ rate: data.rate, date: data.date })); } catch { /* noop */ }
+            return;
+          }
         } catch { /* siguiente */ }
       }
       if (alive) {
+        let cached = null;
+        try { cached = JSON.parse(localStorage.getItem('arocha2_last_rate') || 'null'); } catch { /* noop */ }
         setRates(manualRate
           ? { rate: manualRate.rate, date: manualRate.date, source: 'Tasa manual', manual: true }
-          : { rate: 639.7, date: '2026-07-02', source: 'BCV (referencial)', manual: true });
+          : cached && cached.rate
+            ? { rate: cached.rate, date: cached.date, source: 'BCV (última conocida)', manual: true }
+            : { rate: 709.69, date: '2026-07-10', source: 'BCV (referencial)', manual: true });
       }
     };
     load();

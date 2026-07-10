@@ -2,6 +2,11 @@ import axios from 'axios';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 
 export default async function handler(req, res) {
+  // CORS para que el APK (capacitor://localhost) pueda consultar la red humanitaria
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+
   const { query, cedula } = req.query;
 
   const apiKey = process.env.REDAYUDA_API_KEY || process.env.HOSPITALES_API_KEY;

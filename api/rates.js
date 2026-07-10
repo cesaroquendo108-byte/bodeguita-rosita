@@ -5,6 +5,13 @@
  * navegador. Devuelve solo la tasa vigente y la anterior.
  */
 export default async function handler(req, res) {
+  // CORS: el APK (origen capacitor://localhost) consume este endpoint desde
+  // otro origen. Sin estos headers el navegador del WebView bloquea la tasa
+  // y la app cae al valor de respaldo (BCV viejo). Web same-origin no lo nota.
+  res.setHeader('Access-Control-Allow-Origin', '*');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+  if (req.method === 'OPTIONS') return res.status(204).end();
+
   // Sanear BOM/zero-width/CRLF (PowerShell agrega U+FEFF al grabar la env var)
   const raw = process.env.FINVE_DATA_API_TOKEN || '';
   const token = raw.replace(/[﻿​\r\n]/g, '').trim();
