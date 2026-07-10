@@ -1,6 +1,9 @@
 # Propuesta: Notificaciones Push de Arocha
 
-**Fecha:** julio 2026 · **Estado:** propuesta para aprobación
+**Fecha:** julio 2026 · **Estado:** ✅ FASE 1 IMPLEMENTADA (APK v1.2) — Fase 2 (FCM) pendiente de proyecto Firebase
+
+> Fase 1 en producción: P0 #1-#5 inmediatas con la app abierta (menor con retraso ya existía; se sumaron crisis aguda, medicina agotada y emergencia de bitácora) + recordatorias programadas en el APK: tomas 10:00/16:00 (si hay medicados), frescos críticos martes/viernes 6:30 y guardias 19:00 (si hay asignadas). Ids reservados 9001-9005 en `ArochaContext.jsx`.
+> Para Fase 2 falta: crear proyecto Firebase (gratis, cuenta Google), descargar `google-services.json` al proyecto Android, instalar `@capacitor/push-notifications`, colección `devices` en PB y worker en el VPS.
 
 ## Principio rector
 

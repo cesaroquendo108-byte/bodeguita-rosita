@@ -1,8 +1,8 @@
 import '../styles/landing.css';
 
-const APK_URL = '/descargas/Arocha-v1.1-optimizada.apk';
-const APK_SIZE = '4.4 MB';
-const APK_VERSION = 'v1.1';
+const APK_URL = '/descargas/Arocha-v1.2.apk';
+const APK_SIZE = '4.9 MB';
+const APK_VERSION = 'v1.2';
 
 const MODULES = [
   { ico: '📊', title: 'Tablero', desc: 'Indicadores vivos del refugio: población, alertas médicas, stock y pendientes del día.' },

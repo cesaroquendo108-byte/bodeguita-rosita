@@ -1964,6 +1964,67 @@ export function ArochaProvider({ children }) {
     lastOverdueCount.current = count;
   }, [overduePasses, people, triggerLocalNotification]);
 
+  // ---- Notificaciones Fase 1 (catalogo de PROPUESTA_NOTIFICACIONES_PUSH) ----
+  // P0 inmediatas: se disparan al detectar la transicion con la app abierta.
+  // La primera pasada solo inicializa (evita una tormenta de avisos al abrir).
+  const notifSeen = useRef({ crisis: 0, medsOut: 0, emergencyId: null, init: false });
+  useEffect(() => {
+    const s = notifSeen.current;
+    const crisis = psyRequests.filter((r) => r.status === 'Pendiente' && r.urgency === 'Crisis Aguda').length;
+    const medsOut = demographics.medicalAlerts.filter((p) => {
+      const st = medicineStatusFor(p);
+      return st && (!st.found || st.stock <= 0);
+    }).length;
+    const lastEmergency = logbook.find((e) => e.severity === 'Emergencia') || null;
+    if (s.init) {
+      if (crisis > s.crisis) {
+        triggerLocalNotification('🧠 Crisis aguda registrada', `Hay ${crisis} solicitud(es) de contención inmediata pendiente(s) en Apoyo Emocional.`);
+      }
+      if (medsOut > s.medsOut) {
+        triggerLocalNotification('🚱 Medicina crítica agotada', `${medsOut} persona(s) medicada(s) sin stock en almacén. Genera el requerimiento ya.`);
+      }
+      if (lastEmergency && lastEmergency.id !== s.emergencyId) {
+        triggerLocalNotification('📟 Emergencia en bitácora', (lastEmergency.text || 'Revisa la bitácora del refugio.').slice(0, 140));
+      }
+    }
+    s.crisis = crisis; s.medsOut = medsOut; s.emergencyId = lastEmergency ? lastEmergency.id : null; s.init = true;
+  }, [psyRequests, logbook, demographics.medicalAlerts, medicineStatusFor, triggerLocalNotification]);
+
+  // Recordatorias programadas (solo APK nativo): tomas de medicina 10:00/16:00,
+  // despacho de frescos criticos martes/viernes 6:30 (ciclo de perecibilidad) y
+  // repaso de guardias 19:00. Ids 9001-9005 reservados; se reprograman al abrir.
+  const notifHasMeds = demographics.medicalAlerts.length > 0;
+  const notifHasShifts = shifts.length > 0;
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+    (async () => {
+      try {
+        const RESERVED = [9001, 9002, 9003, 9004, 9005];
+        const pending = await LocalNotifications.getPending();
+        const toCancel = (pending.notifications || []).filter((n) => RESERVED.includes(Number(n.id)));
+        if (toCancel.length) await LocalNotifications.cancel({ notifications: toCancel });
+        const notifications = [];
+        if (notifHasMeds) {
+          notifications.push(
+            { id: 9001, title: '💊 Tomas de medicina (mañana)', body: 'Registra las tomas de la mañana de las personas medicadas (anti doble dosis).', schedule: { on: { hour: 10, minute: 0 }, repeats: true } },
+            { id: 9002, title: '💊 Tomas de medicina (tarde)', body: 'Registra las tomas de la tarde antes del cierre del día.', schedule: { on: { hour: 16, minute: 0 }, repeats: true } },
+          );
+        }
+        notifications.push(
+          // Capacitor: weekday 1=domingo ... 7=sabado → martes=3, viernes=6
+          { id: 9003, title: '🥬 Despacho de frescos', body: 'Hoy toca reposición de frescos críticos (hojas, yuca). Revisa el Plan de Despachos.', schedule: { on: { weekday: 3, hour: 6, minute: 30 }, repeats: true } },
+          { id: 9004, title: '🥬 Despacho de frescos', body: 'Hoy toca reposición de frescos críticos (hojas, yuca). Revisa el Plan de Despachos.', schedule: { on: { weekday: 6, hour: 6, minute: 30 }, repeats: true } },
+        );
+        if (notifHasShifts) {
+          notifications.push({ id: 9005, title: '📋 Guardias de mañana', body: 'Revisa las guardias asignadas para mañana y avisa a los responsables.', schedule: { on: { hour: 19, minute: 0 }, repeats: true } });
+        }
+        if (notifications.length) await LocalNotifications.schedule({ notifications });
+      } catch (err) {
+        console.warn('No se pudieron programar las recordatorias locales:', err);
+      }
+    })();
+  }, [notifHasMeds, notifHasShifts]);
+
   // ---- Asistencia recreativa (seguridad infantil) ----
   const markAttendance = useCallback((activityId, personId, phase) => {
     setActivities((prev) => prev.map((a) => {
