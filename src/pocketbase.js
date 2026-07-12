@@ -18,14 +18,29 @@ export function pbUser() {
   return pb.authStore.isValid ? pb.authStore.model : null;
 }
 
+// Arocha comparte la coleccion `users` con Alacena. Marcamos el origen en el
+// `username` (`arc_<id>`) para que el panel de Personal distinga a la gente del
+// refugio de los consumidores de Alacena (`alc_`). Solo marca si esta sin marcar.
+async function marcarOrigenArocha(rec) {
+  try {
+    const u = String(rec?.username || '');
+    if (rec?.id && !u.startsWith('arc_') && !u.startsWith('alc_')) {
+      await pb.collection('users').update(rec.id, { username: `arc_${rec.id}` });
+    }
+  } catch { /* cosmetico: no bloquea el login */ }
+}
+
 export async function loginPassword(email, password) {
   const auth = await pb.collection('users').authWithPassword(email, password);
+  marcarOrigenArocha(auth.record);
   return auth.record;
 }
 
 export async function registerUser(name, email, password) {
   await pb.collection('users').create({ name, email, password, passwordConfirm: password, emailVisibility: true });
-  return loginPassword(email, password);
+  const rec = await loginPassword(email, password);
+  marcarOrigenArocha(rec);
+  return rec;
 }
 
 export async function loginGoogle() {
@@ -49,6 +64,8 @@ export async function loginGoogle() {
       const patch = {};
       if (!rec.emailVisibility) patch.emailVisibility = true;
       if (!rec.name && auth.meta?.name) patch.name = auth.meta.name;
+      const u = String(rec.username || '');
+      if (!u.startsWith('arc_') && !u.startsWith('alc_')) patch.username = `arc_${rec.id}`;
       if (Object.keys(patch).length) await pb.collection('users').update(rec.id, patch);
     } catch { /* cosmetico: no bloquea el login */ }
     return auth.record;

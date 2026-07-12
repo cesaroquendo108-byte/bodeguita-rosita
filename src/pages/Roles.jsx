@@ -19,17 +19,31 @@ export default function Roles() {
     return () => { alive = false; };
   }, [rolesList]);
 
-  // Union de cuentas registradas (users) + roles asignados (admins):
-  // asi se ve TODO el que se ha registrado en la app, tenga rol o no.
+  // Union de cuentas del refugio (users) + roles asignados (admins).
+  // OJO: Alacena y Arocha comparten la coleccion `users` de PocketBase, asi que
+  // aqui filtramos a los consumidores de Alacena (marcados `alc_` en username, o
+  // cuentas sin marcar creadas tras el lanzamiento de Alacena). El staff (con rol
+  // o admin raiz) siempre se muestra, aunque tambien use Alacena.
+  const LANZAMIENTO_ALACENA = '2026-07-12';
+  const esConsumidorAlacena = (u) => {
+    const un = String(u.username || '');
+    if (un.startsWith('alc_')) return true;
+    if (un.startsWith('arc_')) return false;
+    return (u.created || '') >= LANZAMIENTO_ALACENA;   // legacy sin marcar tras el lanzamiento
+  };
   const personal = useMemo(() => {
     const roleByEmail = new Map(rolesList.map((r) => [String(r.email).toLowerCase(), r.role]));
     const seen = new Set();
-    const rows = users.map((u) => {
+    const rows = [];
+    for (const u of users) {
       const email = u.email;
+      const isAdmin = DEFAULT_ADMINS.includes(email);
+      const hasAssignment = roleByEmail.has(email);
+      if (!isAdmin && !hasAssignment && esConsumidorAlacena(u)) continue;   // fuera consumidores de Alacena
       seen.add(email);
-      const role = DEFAULT_ADMINS.includes(email) ? 'admin' : (roleByEmail.get(email) || 'regular');
-      return { key: u.id, email, name: u.name, created: u.created, role, registered: true, hasAssignment: roleByEmail.has(email) };
-    });
+      const role = isAdmin ? 'admin' : (roleByEmail.get(email) || 'regular');
+      rows.push({ key: u.id, email, name: u.name, created: u.created, role, registered: true, hasAssignment });
+    }
     // roles asignados a correos que aun no se registran
     rolesList.forEach((r) => {
       const email = String(r.email).toLowerCase();
@@ -143,7 +157,9 @@ export default function Roles() {
           </table>
         </div>
         <p style={{ color: 'var(--text-3)', fontSize: '0.76rem', marginTop: 10 }}>
-          ⭐ = administradores raíz (no se pueden quitar). Aquí aparece <b>toda cuenta registrada en la app</b>; los que no tienen rol asignado entran como Regulares (solo lectura).
+          ⭐ = administradores raíz (no se pueden quitar). Aquí aparece el <b>personal del refugio</b>;
+          los consumidores de Alacena (que comparten el mismo inicio de sesión) no se listan. Para dar un
+          rol a alguien que no aparezca, escribe su correo arriba ☝️.
         </p>
       </div>
     </>
