@@ -223,18 +223,33 @@ export default async function handler(req, res) {
             email: d.email || null,
           };
 
-          // Enriquecer con datos del Worker proxy si hay campos vacíos
-          try {
-            const workerUrl = `https://rapiconsulta-proxy.jimenezsmoises27.workers.dev/consult_dni?tipo=${nacionalidad}&numero=${cedula}`;
-            const wRes = await axios.get(workerUrl, { timeout: 5000 });
-            if (wRes.data && wRes.data.code === 200 && wRes.data.data) {
-              const w = wRes.data.data;
-              if (!payload.last_company_worked && w.last_company_worked) payload.last_company_worked = w.last_company_worked.toUpperCase().trim();
-              if (!payload.phone && w.phone) payload.phone = w.phone;
-              if (!payload.email && w.email) payload.email = w.email;
-              if (!payload.marital_status && w.marital_status) payload.marital_status = w.marital_status;
+          // Enriquecer con datos laborales directos del IVSS (si tenemos fecha de nacimiento)
+          if (!payload.last_company_worked && d.fecha_nac) {
+            try {
+              const birthParts = d.fecha_nac.split('-');
+              if (birthParts.length === 3) {
+                const year = birthParts[0];
+                const month = birthParts[1];
+                const day = birthParts[2];
+                const ivssBody = `nacionalidad_aseg=${nacionalidad}&cedula_aseg=${cedula}&d=${day}&m=${month}&y=${year}&boton=Consultar`;
+                const ivssRes = await axios.post('http://www.ivss.gob.ve:28083/CuentaIndividualIntranet/CtaIndividual_PortalCTRL', ivssBody, {
+                  headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                  timeout: 6000
+                });
+                if (ivssRes.data) {
+                  const match = ivssRes.data.match(/Nombre Empresa:[\s\S]*?<td[^>]*>([\s\S]*?)<\/td>/i);
+                  if (match && match[1]) {
+                    const empresa = match[1].replace(/<!--[\s\S]*?-->/g, '').trim();
+                    if (empresa) {
+                      payload.last_company_worked = empresa.toUpperCase();
+                    }
+                  }
+                }
+              }
+            } catch (ivssErr) {
+              console.warn('Error consultando IVSS directamente:', ivssErr.message);
             }
-          } catch (_enrichErr) { /* no bloquear si falla el enriquecimiento */ }
+          }
 
           cache.set(key, { at: Date.now(), data: payload });
           res.setHeader('X-Source', 'CEDULA_API');
@@ -246,52 +261,7 @@ export default async function handler(req, res) {
     }
   }
 
-  // --- INTEGRACIÓN DE RAPICONSULTA CLOUDFLARE WORKER PROXY (FALLBACK RESILIENTE) ---
-  try {
-    const workerUrl = `https://rapiconsulta-proxy.jimenezsmoises27.workers.dev/consult_dni?tipo=${nacionalidad}&numero=${cedula}`;
-    const workerRes = await axios.get(workerUrl, {
-      timeout: Number(process.env.WORKER_TIMEOUT_MS || 8000),
-    });
-    const wData = workerRes.data;
-    if (wData && wData.code === 200 && wData.data) {
-      const d = wData.data;
-      const nombre = [d.first_name, d.middle_name, d.last_name, d.second_last_name]
-        .filter(Boolean)
-        .join(' ')
-        .toUpperCase()
-        .trim();
-
-      if (nombre) {
-        const calculatedAge = calculateAge(d.birthdate);
-        const guessedSex = d.sex ? (d.sex === 'M' ? 'Masculino' : d.sex === 'F' ? 'Femenino' : null) : guessGender(nombre);
-        const payload = {
-          status: 200,
-          cedula: key,
-          nacionalidad,
-          nombre,
-          estado: (d.address_state || '').toUpperCase().trim(),
-          municipio: (d.address_municipality || '').toUpperCase().trim(),
-          parroquia: (d.address_parish || '').toUpperCase().trim(),
-          centro: '',
-          direccion: (d.address || '').toUpperCase().trim(),
-          edad: calculatedAge,
-          sexo: guessedSex,
-          rif: d.rif ? d.rif.toUpperCase().trim() : formatRif(cedula, nacionalidad),
-          last_company_worked: (d.last_company_worked || '').toUpperCase().trim(),
-          marital_status: d.marital_status || null,
-          phone: d.phone || null,
-          email: d.email || null,
-        };
-        cache.set(key, { at: Date.now(), data: payload });
-        res.setHeader('X-Source', 'RAPICONSULTA_PROXY');
-        return res.status(200).json(payload);
-      }
-    }
-  } catch (err) {
-    console.warn('Error al consultar RapiConsulta Worker Proxy, intentando consulta directa CNE:', err.message);
-  }
-
-  // --- CNE DIRECT SCRAPING (TERTIARY FALLBACK) ---
+  // --- CNE DIRECT SCRAPING (SECONDARY FALLBACK) ---
   const url = `${CNE_BASE}?nacionalidad=${nacionalidad}&cedula=${cedula}`;
   const proxyUrl = process.env.PROXY_URL || '';
 
