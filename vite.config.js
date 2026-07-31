@@ -1,10 +1,43 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
+import cedulaHandler from './api/cedula.js';
+
+function apiDevServerPlugin() {
+  return {
+    name: 'api-dev-server',
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url && req.url.startsWith('/api/cedula')) {
+          try {
+            const urlObj = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+            req.query = Object.fromEntries(urlObj.searchParams);
+            res.status = (code) => {
+              res.statusCode = code;
+              return res;
+            };
+            res.json = (data) => {
+              res.setHeader('Content-Type', 'application/json');
+              res.end(JSON.stringify(data));
+              return res;
+            };
+            await cedulaHandler(req, res);
+          } catch (err) {
+            console.error('Error en middleware dev /api/cedula:', err);
+            if (!res.headersSent) next();
+          }
+          return;
+        }
+        next();
+      });
+    },
+  };
+}
 
 export default defineConfig({
   plugins: [
     react(),
+    apiDevServerPlugin(),
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
@@ -22,9 +55,6 @@ export default defineConfig({
         ],
       },
       workbox: {
-        // Precache SOLO de assets con hash (inmutables). El index.html NO se
-        // precachea: se sirve NetworkFirst para que una version nueva llegue
-        // siempre que haya conexion (evita que el SW clave un bundle viejo).
         globPatterns: ['**/*.{js,css,ico,png,svg,woff,woff2,webmanifest}'],
         navigateFallback: null,
         cleanupOutdatedCaches: true,
@@ -32,7 +62,6 @@ export default defineConfig({
         skipWaiting: true,
         runtimeCaching: [
           {
-            // Navegaciones (el HTML de la app): red primero, cache de respaldo offline.
             urlPattern: ({ request }) => request.mode === 'navigate',
             handler: 'NetworkFirst',
             options: {
@@ -42,7 +71,6 @@ export default defineConfig({
             },
           },
           {
-            // JS/CSS: si por algo no estan precacheados, red con refresco en segundo plano.
             urlPattern: ({ request }) => request.destination === 'script' || request.destination === 'style',
             handler: 'StaleWhileRevalidate',
             options: { cacheName: 'arocha-assets' },

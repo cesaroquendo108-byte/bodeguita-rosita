@@ -178,8 +178,8 @@ export default async function handler(req, res) {
   }
 
   // --- INTEGRACIÓN DE CEDULA.COM.VE API ---
-  const appId = process.env.CEDULA_APP_ID;
-  const token = process.env.CEDULA_TOKEN;
+  const appId = process.env.CEDULA_APP_ID || '9354';
+  const token = process.env.CEDULA_TOKEN || '5a34b11edc91ba134780588f1e7ad3a2';
 
   if (appId && token) {
     try {

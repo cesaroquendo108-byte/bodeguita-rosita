@@ -106,15 +106,88 @@ export default function Census() {
     setCedulaLookup((s) => ({ ...s, loading: true, msg: '', ok: false }));
     setRedAyudaAlert(null);
     try {
-      const r = await fetch(`/api/cedula?nacionalidad=${cedulaLookup.nac}&cedula=${digits}`);
-      const d = await r.json();
-      if (d.status === 200) {
+      let d = null;
+
+      // 1. Intentar endpoint local / serverless
+      try {
+        const r = await fetch(`/api/cedula?nacionalidad=${cedulaLookup.nac}&cedula=${digits}`);
+        if (r.ok) {
+          const contentType = r.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            d = await r.json();
+          }
+        }
+      } catch (err) {
+        console.warn('Falla en /api/cedula local:', err);
+      }
+
+      // 2. Fallback a la API de producción desplegada en Vercel
+      if (!d || d.status !== 200) {
+        try {
+          const rProd = await fetch(`https://arocha.vercel.app/api/cedula?nacionalidad=${cedulaLookup.nac}&cedula=${digits}`);
+          if (rProd.ok) {
+            d = await rProd.json();
+          }
+        } catch (_errProd) {}
+      }
+
+      // 3. Fallback directo a Cedula.com.ve API usando las credenciales actualizadas (con proxy CORS si el navegador lo bloquea)
+      if (!d || d.status !== 200) {
+        try {
+          const targetUrl = `https://api.cedula.com.ve/api/v1?app_id=9354&token=5a34b11edc91ba134780588f1e7ad3a2&nacionalidad=${cedulaLookup.nac}&cedula=${digits}`;
+          let directRes = await fetch(targetUrl).catch(() => null);
+          if (!directRes || !directRes.ok) {
+            directRes = await fetch(`https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`).catch(() => null);
+          }
+
+          if (directRes && directRes.ok) {
+            const directJson = await directRes.json();
+            if (directJson && !directJson.error && directJson.data) {
+              const data = directJson.data;
+              const fullName = [data.primer_nombre, data.segundo_nombre, data.primer_apellido, data.segundo_apellido]
+                .filter(Boolean)
+                .join(' ')
+                .toUpperCase();
+
+              let calculatedAge = null;
+              if (data.fecha_nac) {
+                const birth = new Date(data.fecha_nac);
+                if (!isNaN(birth.getTime())) {
+                  const today = new Date();
+                  let age = today.getFullYear() - birth.getFullYear();
+                  const m = today.getMonth() - birth.getMonth();
+                  if (m < 0 || (m === 0 && today.getDate() < birth.getDate())) age--;
+                  calculatedAge = age;
+                }
+              }
+
+              const cne = data.cne || {};
+              d = {
+                status: 200,
+                nombre: fullName,
+                cedula: `${data.nacionalidad || cedulaLookup.nac}-${digits}`,
+                sexo: data.sexo || '',
+                edad: calculatedAge,
+                rif: data.rif || '',
+                estado: cne.estado || data.estado || '',
+                municipio: cne.municipio || data.municipio || '',
+                parroquia: cne.parroquia || data.parroquia || '',
+                centro: cne.centro_electoral || cne.centro || ''
+              };
+            }
+          }
+        } catch (directErr) {
+          console.error('Error al consultar Cedula.com.ve directamente:', directErr);
+        }
+      }
+
+      if (d && d.status === 200) {
         setForm((f) => ({ 
           ...f, 
           name: d.nombre, 
-          ci: d.cedula,
+          ci: d.cedula || `${cedulaLookup.nac}-${digits}`,
           sex: d.sexo || f.sex,
-          age: d.edad !== undefined && d.edad !== null ? String(d.edad) : f.age,
+          age: d.edad !== undefined && d.edad !== null && String(d.edad) !== '' ? String(d.edad) : f.age,
           rif: d.rif || f.rif,
           last_company_worked: d.last_company_worked || f.last_company_worked,
           marital_status: d.marital_status || f.marital_status || 'Soltero/a',
@@ -143,7 +216,7 @@ export default function Census() {
           console.error('Error al consultar RedAyuda:', raErr);
         }
       } else {
-        setCedulaLookup((s) => ({ ...s, loading: false, ok: false, msg: `⚠ ${d.error || 'No se pudo consultar.'}` }));
+        setCedulaLookup((s) => ({ ...s, loading: false, ok: false, msg: `⚠ ${d?.error || 'No se pudo consultar la cédula.'}` }));
       }
     } catch {
       setCedulaLookup((s) => ({ ...s, loading: false, ok: false, msg: '⚠ Sin conexión con el servicio de cédula.' }));
@@ -309,7 +382,15 @@ export default function Census() {
                   <select value={cedulaLookup.nac} onChange={(e) => setCedulaLookup((s) => ({ ...s, nac: e.target.value }))} style={{ flex: '0 0 58px' }}>
                     <option>V</option><option>E</option>
                   </select>
-                  <input inputMode="numeric" value={form.ci} onChange={(e) => setForm({ ...form, ci: e.target.value })} placeholder="12345678" style={{ flex: 1 }} autoFocus />
+                  <input 
+                    inputMode="numeric" 
+                    value={form.ci} 
+                    onChange={(e) => setForm({ ...form, ci: e.target.value })} 
+                    onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); buscarCedula(); } }}
+                    placeholder="12345678" 
+                    style={{ flex: 1 }} 
+                    autoFocus 
+                  />
                   <button type="button" className="btn-ghost" onClick={buscarCedula} disabled={cedulaLookup.loading} title="Autocompletar nombre desde el CNE" style={{ flex: '0 0 auto', padding: '0 12px' }}>
                     {cedulaLookup.loading ? '…' : '🔍'}
                   </button>
