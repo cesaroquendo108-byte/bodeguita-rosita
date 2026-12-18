@@ -1,7 +1,0 @@
-<?xml version='1.0' encoding='utf-8'?>
-<resources>
-    <string name="app_name">Arocha</string>
-    <string name="title_activity_main">Arocha</string>
-    <string name="package_name">com.refugio.arocha</string>
-    <string name="custom_url_scheme">com.refugio.arocha</string>
-</resources>

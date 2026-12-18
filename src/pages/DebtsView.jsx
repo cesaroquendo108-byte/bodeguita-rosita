@@ -1,0 +1,581 @@
+import { useMemo, useState } from 'react';
+import {
+  Users,
+  Search,
+  X,
+  Phone,
+  DollarSign,
+  Share2,
+  Copy,
+  Check,
+  AlertTriangle,
+  Clock,
+} from 'lucide-react';
+import { useStore } from '../context/StoreContext.jsx';
+import { formatBs, formatUsd, round2 } from '../lib/rates.js';
+
+const ABONO_METHODS = [
+  { id: 'efectivo_usd', label: 'Efectivo USD' },
+  { id: 'pago_movil', label: 'Pago Movil' },
+  { id: 'efectivo_bs', label: 'Efectivo Bs' },
+  { id: 'zelle', label: 'Zelle' },
+  { id: 'punto', label: 'Punto de Venta' },
+];
+
+function sanitizePhoneForWa(phone) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0') && digits.length === 11) {
+    return `58${digits.slice(1)}`;
+  }
+  if (digits.length === 10 && digits.startsWith('4')) {
+    return `58${digits}`;
+  }
+  return digits;
+}
+
+export default function DebtsView() {
+  const {
+    openDebtsByCustomer = [],
+    activeRate = 0,
+    registerDebtPayment,
+    buildDebtReminderText,
+  } = useStore();
+
+  const [query, setQuery] = useState('');
+  const [copiedKey, setCopiedKey] = useState(null);
+  const [statusMsg, setStatusMsg] = useState('');
+
+  // Modal de abono
+  const [activeGroup, setActiveGroup] = useState(null);
+  const [targetSaleId, setTargetSaleId] = useState('all');
+  const [abonoAmount, setAbonoAmount] = useState('');
+  const [abonoCurrency, setAbonoCurrency] = useState('USD');
+  const [abonoMethod, setAbonoMethod] = useState('efectivo_usd');
+  const [abonoRef, setAbonoRef] = useState('');
+  const [abonoNotes, setAbonoNotes] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [modalError, setModalError] = useState('');
+
+  const filteredGroups = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return openDebtsByCustomer;
+    return openDebtsByCustomer.filter((grp) => {
+      const salesFolios = (grp.sales || []).map((s) => s.folio || s.id).join(' ');
+      const haystack = [grp.customerName, grp.customerPhone, salesFolios]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }, [openDebtsByCustomer, query]);
+
+  const totals = useMemo(() => {
+    const totalUsd = round2(
+      openDebtsByCustomer.reduce((acc, g) => acc + Number(g.totalDueUsd || 0), 0),
+    );
+    const totalBs = round2(totalUsd * Number(activeRate || 0));
+    return { totalUsd, totalBs };
+  }, [openDebtsByCustomer, activeRate]);
+
+  const openPaymentModal = (group, specificSaleId = null) => {
+    setActiveGroup(group);
+    const salesList = Array.isArray(group.sales) ? group.sales : [];
+    const chosenId = specificSaleId || (salesList.length === 1 ? salesList[0].id : 'all');
+    setTargetSaleId(chosenId);
+
+    let suggestedUsd = Number(group.totalDueUsd || 0);
+    if (chosenId !== 'all') {
+      const found = salesList.find((s) => s.id === chosenId);
+      if (found) suggestedUsd = Number(found.balanceDueUsd || 0);
+    }
+
+    setAbonoCurrency('USD');
+    setAbonoAmount(suggestedUsd > 0 ? String(round2(suggestedUsd)) : '');
+    setAbonoMethod('efectivo_usd');
+    setAbonoRef('');
+    setAbonoNotes('');
+    setModalError('');
+  };
+
+  const handleConfirmAbono = async (e) => {
+    e.preventDefault();
+    if (!activeGroup) return;
+    setModalError('');
+
+    const rawAmt = Number(abonoAmount || 0);
+    if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
+      setModalError('Ingresa un monto mayor a cero.');
+      return;
+    }
+
+    const usdAmount =
+      abonoCurrency === 'BS'
+        ? activeRate > 0
+          ? round2(rawAmt / activeRate)
+          : 0
+        : round2(rawAmt);
+
+    if (usdAmount <= 0) {
+      setModalError('No se pudo convertir el monto a USD.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      const salesList = [...(activeGroup.sales || [])].sort((a, b) =>
+        String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
+      );
+
+      if (targetSaleId !== 'all') {
+        await registerDebtPayment(targetSaleId, {
+          amountUsd: usdAmount,
+          method: abonoMethod,
+          ref: abonoRef.trim(),
+          notes: abonoNotes.trim(),
+        });
+      } else {
+        let remaining = usdAmount;
+        for (const s of salesList) {
+          if (remaining <= 0.009) break;
+          const due = Number(s.balanceDueUsd || 0);
+          if (due <= 0) continue;
+          const payHere = round2(Math.min(remaining, due));
+          await registerDebtPayment(s.id, {
+            amountUsd: payHere,
+            method: abonoMethod,
+            ref: abonoRef.trim(),
+            notes: abonoNotes.trim() || 'Abono consolidado',
+          });
+          remaining = round2(remaining - payHere);
+        }
+      }
+
+      setStatusMsg(
+        `Abono de ${formatUsd(usdAmount)} registrado para ${activeGroup.customerName}.`,
+      );
+      setActiveGroup(null);
+    } catch (err) {
+      setModalError(String(err?.message || 'No se pudo registrar el abono.'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleCopyReminder = async (group) => {
+    const text = buildDebtReminderText ? buildDebtReminderText(group) : '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedKey(group.customerKey);
+    setTimeout(() => {
+      setCopiedKey((curr) => (curr === group.customerKey ? null : curr));
+    }, 2000);
+  };
+
+  const handleWhatsApp = (group) => {
+    const text = buildDebtReminderText ? buildDebtReminderText(group) : '';
+    const waPhone = sanitizePhoneForWa(group.customerPhone);
+    const encoded = encodeURIComponent(text);
+    const url = waPhone ? `https://wa.me/${waPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  };
+
+  return (
+    <div className="stack-md">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Cuentas por Cobrar (Fiados)</h1>
+          <p className="page-subtitle">
+            {openDebtsByCustomer.length} clientes con saldo pendiente · Actualizado a tasa{' '}
+            <span className="mono">{formatBs(Number(activeRate || 0))}</span>
+          </p>
+        </div>
+
+        <div className="card card-pad" style={{ padding: '10px 14px' }}>
+          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 600 }}>
+            Total por cobrar hoy
+          </div>
+          <div className="row-gap">
+            <span className="mono" style={{ fontSize: 19, fontWeight: 800, color: 'var(--danger)' }}>
+              {formatUsd(totals.totalUsd)}
+            </span>
+            <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+              ({formatBs(totals.totalBs)})
+            </span>
+          </div>
+        </div>
+      </div>
+
+      {statusMsg && (
+        <div className="alert alert-success">
+          <div className="alert-content">
+            <Check size={16} />
+            <span>{statusMsg}</span>
+          </div>
+          <button type="button" className="btn btn-ghost btn-xs" onClick={() => setStatusMsg('')}>
+            <X size={14} />
+          </button>
+        </div>
+      )}
+
+      <div className="search-box" style={{ maxWidth: 420 }}>
+        <Search size={16} className="search-box-icon" />
+        <input
+          type="text"
+          className="input"
+          placeholder="Buscar cliente, telefono o folio..."
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        {query && (
+          <button
+            type="button"
+            className="search-clear-btn"
+            onClick={() => setQuery('')}
+            aria-label="Limpiar"
+          >
+            <X size={15} />
+          </button>
+        )}
+      </div>
+
+      {filteredGroups.length === 0 ? (
+        <div className="empty-state">
+          <Users size={28} />
+          <div style={{ fontWeight: 600, color: 'var(--ink)' }}>
+            {openDebtsByCustomer.length === 0
+              ? 'No hay fiados pendientes'
+              : 'Sin coincidencias para esa busqueda'}
+          </div>
+          <div style={{ fontSize: 13 }}>
+            Las ventas registradas con metodo Fiado aparecen aqui hasta quedar pagadas.
+          </div>
+        </div>
+      ) : (
+        <div className="cards-grid-2">
+          {filteredGroups.map((grp) => {
+            const totalBsToday = round2(Number(grp.totalDueUsd || 0) * Number(activeRate || 0));
+            const salesList = Array.isArray(grp.sales) ? grp.sales : [];
+            const isCopied = copiedKey === grp.customerKey;
+
+            return (
+              <article key={grp.customerKey} className="card card-pad stack-md">
+                <div className="row-between" style={{ alignItems: 'flex-start' }}>
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
+                      {grp.customerName}
+                    </h3>
+                    {grp.customerPhone ? (
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          fontSize: 12.5,
+                          color: 'var(--ink-secondary)',
+                          marginTop: 3,
+                        }}
+                        className="mono"
+                      >
+                        <Phone size={12} />
+                        <span>{grp.customerPhone}</span>
+                      </div>
+                    ) : (
+                      <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
+                        Sin telefono registrado
+                      </div>
+                    )}
+                  </div>
+
+                  <div style={{ textAlign: 'right' }}>
+                    <div className="mono" style={{ fontSize: 20, fontWeight: 800, color: 'var(--danger)' }}>
+                      {formatUsd(Number(grp.totalDueUsd || 0))}
+                    </div>
+                    <div className="mono" style={{ fontSize: 12, color: 'var(--ink-secondary)' }}>
+                      {formatBs(totalBsToday)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Pending Sales List */}
+                <div
+                  style={{
+                    backgroundColor: 'var(--surface-subtle)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 10,
+                    padding: '8px 10px',
+                  }}
+                  className="stack-sm"
+                >
+                  {salesList.map((s) => {
+                    const dateStr = (() => {
+                      try {
+                        return new Date(s.createdAt).toLocaleDateString('es-VE');
+                      } catch {
+                        return '-';
+                      }
+                    })();
+
+                    return (
+                      <div
+                        key={s.id}
+                        className="row-between"
+                        style={{
+                          padding: '6px 0',
+                          borderBottom: '1px solid var(--border)',
+                          fontSize: 12.5,
+                        }}
+                      >
+                        <div>
+                          <div style={{ fontWeight: 700 }} className="mono">
+                            {s.folio || s.id}
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <Clock size={11} />
+                            <span>
+                              {dateStr} · Total {formatUsd(Number(s.totalUsd || 0))} · Abonado{' '}
+                              {formatUsd(Number(s.paidUsd || 0))}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="row-gap">
+                          <span className="mono" style={{ fontWeight: 700, color: 'var(--danger)' }}>
+                            {formatUsd(Number(s.balanceDueUsd || 0))}
+                          </span>
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-xs"
+                            onClick={() => openPaymentModal(grp, s.id)}
+                          >
+                            Abonar
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="row-gap">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={() => openPaymentModal(grp, null)}
+                  >
+                    <DollarSign size={14} />
+                    <span>Registrar Abono</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-success btn-sm"
+                    onClick={() => handleWhatsApp(grp)}
+                  >
+                    <Share2 size={14} />
+                    <span>Cobrar por WhatsApp</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-sm"
+                    onClick={() => handleCopyReminder(grp)}
+                    title="Copiar texto de cobro"
+                  >
+                    {isCopied ? <Check size={14} color="var(--success)" /> : <Copy size={14} />}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Modal Registrar Abono */}
+      {activeGroup && (
+        <div
+          className="modal-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setActiveGroup(null);
+          }}
+        >
+          <div className="modal-panel" style={{ maxWidth: 460 }}>
+            <div className="modal-header">
+              <h3 className="modal-title">
+                <DollarSign size={18} color="var(--accent)" />
+                <span>Registrar Abono</span>
+              </h3>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setActiveGroup(null)}
+                aria-label="Cerrar"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmAbono} className="modal-body stack-md">
+              {modalError && (
+                <div className="alert alert-danger">
+                  <div className="alert-content">
+                    <AlertTriangle size={15} />
+                    <span>{modalError}</span>
+                  </div>
+                </div>
+              )}
+
+              <div>
+                <div style={{ fontWeight: 700, fontSize: 15 }}>{activeGroup.customerName}</div>
+                <div style={{ fontSize: 12.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                  Deuda total actual:{' '}
+                  <strong className="mono" style={{ color: 'var(--danger)' }}>
+                    {formatUsd(Number(activeGroup.totalDueUsd || 0))}
+                  </strong>{' '}
+                  ({formatBs(round2(Number(activeGroup.totalDueUsd || 0) * Number(activeRate || 0)))})
+                </div>
+              </div>
+
+              {(activeGroup.sales || []).length > 1 && (
+                <div>
+                  <label className="field-label">Aplicar abono a</label>
+                  <select
+                    className="select"
+                    value={targetSaleId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setTargetSaleId(nextId);
+                      if (nextId === 'all') {
+                        setAbonoAmount(String(round2(activeGroup.totalDueUsd)));
+                      } else {
+                        const found = (activeGroup.sales || []).find((s) => s.id === nextId);
+                        if (found) setAbonoAmount(String(round2(found.balanceDueUsd)));
+                      }
+                      setAbonoCurrency('USD');
+                    }}
+                  >
+                    <option value="all">
+                      Todas las notas abiertas ({formatUsd(activeGroup.totalDueUsd)})
+                    </option>
+                    {(activeGroup.sales || []).map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.folio || s.id} — Saldo {formatUsd(Number(s.balanceDueUsd || 0))}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="form-grid-2">
+                <div>
+                  <div className="row-between" style={{ marginBottom: 5 }}>
+                    <label className="field-label" style={{ margin: 0 }}>
+                      Monto del abono
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs mono"
+                      onClick={() => {
+                        if (abonoCurrency === 'USD') {
+                          const usd = Number(abonoAmount || 0);
+                          setAbonoCurrency('BS');
+                          if (usd > 0 && activeRate > 0) {
+                            setAbonoAmount(String(round2(usd * activeRate)));
+                          }
+                        } else {
+                          const bs = Number(abonoAmount || 0);
+                          setAbonoCurrency('USD');
+                          if (bs > 0 && activeRate > 0) {
+                            setAbonoAmount(String(round2(bs / activeRate)));
+                          }
+                        }
+                      }}
+                    >
+                      {abonoCurrency}
+                    </button>
+                  </div>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    className="input mono"
+                    value={abonoAmount}
+                    onChange={(e) => setAbonoAmount(e.target.value)}
+                    required
+                  />
+                  {Number(abonoAmount || 0) > 0 && activeRate > 0 && (
+                    <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>
+                      {abonoCurrency === 'USD'
+                        ? `Equivale a ${formatBs(round2(Number(abonoAmount) * activeRate))}`
+                        : `Equivale a ${formatUsd(round2(Number(abonoAmount) / activeRate))}`}
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="field-label">Metodo de pago</label>
+                  <select
+                    className="select"
+                    value={abonoMethod}
+                    onChange={(e) => setAbonoMethod(e.target.value)}
+                  >
+                    {ABONO_METHODS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="field-label">Referencia (opcional)</label>
+                <input
+                  type="text"
+                  className="input mono"
+                  placeholder="Numero de referencia o comprobante"
+                  value={abonoRef}
+                  onChange={(e) => setAbonoRef(e.target.value)}
+                />
+              </div>
+
+              <div>
+                <label className="field-label">Nota (opcional)</label>
+                <input
+                  type="text"
+                  className="input"
+                  placeholder="Ej. Abono parcial en tienda"
+                  value={abonoNotes}
+                  onChange={(e) => setAbonoNotes(e.target.value)}
+                />
+              </div>
+
+              <div className="modal-footer" style={{ margin: '0 -18px -16px' }}>
+                <button
+                  type="button"
+                  className="btn btn-outline"
+                  onClick={() => setActiveGroup(null)}
+                >
+                  Cancelar
+                </button>
+                <button type="submit" className="btn btn-primary" disabled={submitting}>
+                  <Check size={15} />
+                  <span>{submitting ? 'Guardando...' : 'Confirmar Abono'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

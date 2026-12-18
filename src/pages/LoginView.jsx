@@ -1,0 +1,250 @@
+import { useState } from 'react';
+import { Flame, LogIn, UserPlus, AlertTriangle, Play, Eye, EyeOff } from 'lucide-react';
+import { useStore } from '../context/StoreContext.jsx';
+
+export default function LoginView() {
+  const { loginPassword, register, loginGoogle, loginDemo } = useStore();
+
+  const [mode, setMode] = useState('login');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setError('');
+    if (!email.trim() || !password) {
+      setError('Ingresa correo y clave para continuar.');
+      return;
+    }
+    if (mode === 'register' && !name.trim()) {
+      setError('Ingresa tu nombre completo para crear la cuenta.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      if (mode === 'login') {
+        await loginPassword(email.trim(), password);
+      } else {
+        await register(name.trim(), email.trim(), password);
+      }
+    } catch (err) {
+      setError(String(err?.message || 'No se pudo completar el acceso.'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleGoogle = async () => {
+    setError('');
+    setSubmitting(true);
+    try {
+      await loginGoogle();
+    } catch (err) {
+      setError(String(err?.message || 'No se pudo iniciar sesion con Google.'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleDemo = async () => {
+    setError('');
+    setSubmitting(true);
+    try {
+      await loginDemo();
+    } catch (err) {
+      setError(String(err?.message || 'No se pudo iniciar el modo demo.'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="login-page">
+      <div className="login-card">
+        <div className="login-hero">
+          <div className="brand-badge" style={{ width: 42, height: 42, borderRadius: 11 }}>
+            <Flame size={22} strokeWidth={2.2} />
+          </div>
+          <div>
+            <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.02em' }}>
+              PiroControl POS
+            </div>
+            <div style={{ fontSize: 12.5, color: '#A1A1AA' }}>
+              Ventas por caja y unidad, inventario, fiados y caja USD/Bs
+            </div>
+          </div>
+        </div>
+
+        <div className="login-body">
+          <div className="login-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'login'}
+              className={`login-tab-btn ${mode === 'login' ? 'active' : ''}`}
+              onClick={() => {
+                setMode('login');
+                setError('');
+              }}
+            >
+              Iniciar sesion
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mode === 'register'}
+              className={`login-tab-btn ${mode === 'register' ? 'active' : ''}`}
+              onClick={() => {
+                setMode('register');
+                setError('');
+              }}
+            >
+              Crear cuenta
+            </button>
+          </div>
+
+          {error && (
+            <div className="alert alert-danger" style={{ marginBottom: 14 }}>
+              <div className="alert-content">
+                <AlertTriangle size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{error}</span>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleSubmit} className="field-group">
+            {mode === 'register' && (
+              <div>
+                <label className="field-label" htmlFor="auth-name">
+                  Nombre completo
+                </label>
+                <input
+                  id="auth-name"
+                  type="text"
+                  className="input"
+                  placeholder="Ej. Carlos Perez"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  disabled={submitting}
+                  autoComplete="name"
+                />
+              </div>
+            )}
+
+            <div>
+              <label className="field-label" htmlFor="auth-email">
+                Correo electronico
+              </label>
+              <input
+                id="auth-email"
+                type="email"
+                className="input"
+                placeholder="correo@negocio.com"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                disabled={submitting}
+                autoComplete="email"
+              />
+            </div>
+
+            <div>
+              <label className="field-label" htmlFor="auth-pass">
+                Clave
+              </label>
+              <div style={{ position: 'relative' }}>
+                <input
+                  id="auth-pass"
+                  type={showPass ? 'text' : 'password'}
+                  className="input"
+                  style={{ paddingRight: 38 }}
+                  placeholder="Minimo 8 caracteres"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  disabled={submitting}
+                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                />
+                <button
+                  type="button"
+                  className="search-clear-btn"
+                  onClick={() => setShowPass((v) => !v)}
+                  aria-label={showPass ? 'Ocultar clave' : 'Mostrar clave'}
+                >
+                  {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              className="btn btn-primary"
+              style={{ width: '100%', padding: '11px 16px' }}
+              disabled={submitting}
+            >
+              {mode === 'login' ? <LogIn size={16} /> : <UserPlus size={16} />}
+              <span>
+                {submitting
+                  ? 'Procesando...'
+                  : mode === 'login'
+                    ? 'Entrar al sistema'
+                    : 'Registrar cuenta'}
+              </span>
+            </button>
+          </form>
+
+          <div className="divider-text">o acceso rapido</div>
+
+          <div className="stack-sm">
+            {typeof loginGoogle === 'function' && (
+              <button
+                type="button"
+                className="btn btn-outline"
+                style={{ width: '100%', padding: '10px 14px' }}
+                onClick={handleGoogle}
+                disabled={submitting}
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    fill="#4285F4"
+                    d="M23.5 12.3c0-.8-.1-1.6-.2-2.3H12v4.4h6.5c-.3 1.5-1.1 2.8-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"
+                  />
+                  <path
+                    fill="#34A853"
+                    d="M12 24c3.2 0 6-1.1 8-3l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.1 0-5.8-2.1-6.7-5H1.3v3.1C3.3 21.3 7.3 24 12 24z"
+                  />
+                  <path
+                    fill="#FBBC05"
+                    d="M5.3 14.2c-.2-.7-.4-1.4-.4-2.2s.1-1.5.4-2.2V6.7H1.3C.5 8.3 0 10.1 0 12s.5 3.7 1.3 5.3l4-3.1z"
+                  />
+                  <path
+                    fill="#EA4335"
+                    d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.3 2.7 1.3 6.7l4 3.1c.9-2.9 3.6-5 6.7-5z"
+                  />
+                </svg>
+                <span>Continuar con Google</span>
+              </button>
+            )}
+
+            <button
+              type="button"
+              className="btn btn-dark"
+              style={{ width: '100%', padding: '10px 14px' }}
+              onClick={handleDemo}
+              disabled={submitting}
+            >
+              <Play size={15} />
+              <span>Probar Modo Demo Local</span>
+            </button>
+            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', textAlign: 'center' }}>
+              El modo demo guarda cambios localmente en este navegador con el catalogo inicial.
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
