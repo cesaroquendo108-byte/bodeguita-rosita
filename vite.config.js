@@ -2,13 +2,21 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 import ratesHandler from './api/rates.js';
+import verifyPaymentHandler from './api/verify-payment.js';
+
+const DEV_API_ROUTES = {
+  '/api/rates': ratesHandler,
+  '/api/verify-payment': verifyPaymentHandler,
+};
 
 function apiDevPlugin() {
   return {
     name: 'pirocontrol-dev-api',
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        if (req.url && req.url.startsWith('/api/rates')) {
+        const pathname = req.url ? String(req.url).split('?')[0] : '';
+        const handler = DEV_API_ROUTES[pathname];
+        if (handler) {
           try {
             res.status = (code) => {
               res.statusCode = code;
@@ -19,7 +27,7 @@ function apiDevPlugin() {
               res.end(JSON.stringify(data));
               return res;
             };
-            await ratesHandler(req, res);
+            await handler(req, res);
             if (res.writableEnded) return;
           } catch (err) {
             if (!res.headersSent) {
@@ -67,6 +75,19 @@ export default defineConfig({
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
+        runtimeCaching: [
+          {
+            urlPattern: /\/api\/rates/,
+            handler: 'NetworkFirst',
+            options: {
+              cacheName: 'rosita-rates-cache',
+              expiration: {
+                maxEntries: 4,
+                maxAgeSeconds: 86400,
+              },
+            },
+          },
+        ],
       },
     }),
   ],

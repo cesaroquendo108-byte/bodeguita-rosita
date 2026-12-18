@@ -13,8 +13,15 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
 
-export default function LoginView() {
-  const { loginPassword, register, loginGoogle, loginDemo, requestPasswordReset } = useStore();
+export default function LoginView({ initialMessage = '', onClearInitialMessage } = {}) {
+  const {
+    loginPassword,
+    register,
+    loginGoogle,
+    loginDemo,
+    requestPasswordReset,
+    loginAvailability,
+  } = useStore();
 
   const [mode, setMode] = useState('login');
   const [resetMode, setResetMode] = useState(false);
@@ -27,15 +34,29 @@ export default function LoginView() {
   const [error, setError] = useState('');
   const [resetSuccess, setResetSuccess] = useState('');
 
+  const googleAvailable =
+    typeof loginGoogle === 'function' && loginAvailability?.google !== false;
+  const successBanner = resetSuccess || initialMessage;
+
+  const clearFeedback = () => {
+    setError('');
+    setResetSuccess('');
+    if (typeof onClearInitialMessage === 'function') onClearInitialMessage();
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError('');
+    clearFeedback();
     if (!email.trim() || !password) {
       setError('Ingresa correo y clave para continuar.');
       return;
     }
     if (mode === 'register' && !name.trim()) {
       setError('Ingresa tu nombre completo para crear la cuenta.');
+      return;
+    }
+    if (mode === 'register' && password.length < 8) {
+      setError('La clave debe tener al menos 8 caracteres.');
       return;
     }
 
@@ -55,8 +76,7 @@ export default function LoginView() {
 
   const handlePasswordReset = async (e) => {
     e.preventDefault();
-    setError('');
-    setResetSuccess('');
+    clearFeedback();
     const targetEmail = resetEmail.trim();
     if (!targetEmail) {
       setError('Ingresa tu correo electronico para enviar el enlace de recuperacion.');
@@ -71,7 +91,7 @@ export default function LoginView() {
     try {
       await requestPasswordReset(targetEmail);
       setResetSuccess(
-        `Solicitud enviada a ${targetEmail}. Revisa tu bandeja de entrada o spam para restablecer tu clave.`,
+        `Solicitud enviada a ${targetEmail}. Revisa tu bandeja de entrada o spam para crear una clave nueva.`,
       );
     } catch (err) {
       setError(String(err?.message || 'No se pudo enviar el enlace de restablecimiento.'));
@@ -81,7 +101,7 @@ export default function LoginView() {
   };
 
   const handleGoogle = async () => {
-    setError('');
+    clearFeedback();
     setSubmitting(true);
     try {
       await loginGoogle();
@@ -93,7 +113,7 @@ export default function LoginView() {
   };
 
   const handleDemo = async () => {
-    setError('');
+    clearFeedback();
     setSubmitting(true);
     try {
       await loginDemo();
@@ -131,8 +151,7 @@ export default function LoginView() {
               onClick={() => {
                 setMode('login');
                 setResetMode(false);
-                setResetSuccess('');
-                setError('');
+                clearFeedback();
               }}
             >
               Iniciar sesion
@@ -145,8 +164,7 @@ export default function LoginView() {
               onClick={() => {
                 setMode('register');
                 setResetMode(false);
-                setResetSuccess('');
-                setError('');
+                clearFeedback();
               }}
             >
               Crear cuenta
@@ -162,11 +180,11 @@ export default function LoginView() {
             </div>
           )}
 
-          {resetSuccess && (
+          {successBanner && (
             <div className="alert alert-success" style={{ marginBottom: 14 }}>
               <div className="alert-content">
                 <Check size={16} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>{resetSuccess}</span>
+                <span>{successBanner}</span>
               </div>
             </div>
           )}
@@ -174,7 +192,7 @@ export default function LoginView() {
           {mode === 'login' && resetMode ? (
             <form onSubmit={handlePasswordReset} className="field-group">
               <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
-                Ingresa el correo de tu cuenta para recibir el enlace de restablecimiento de PocketBase.
+                Ingresa el correo de tu cuenta para recibir el enlace de recuperacion.
               </div>
 
               <div>
@@ -187,7 +205,10 @@ export default function LoginView() {
                   className="input"
                   placeholder="correo@negocio.com"
                   value={resetEmail}
-                  onChange={(e) => setResetEmail(e.target.value)}
+                  onChange={(e) => {
+                    setResetEmail(e.target.value);
+                    if (resetSuccess) setResetSuccess('');
+                  }}
                   disabled={submitting}
                   autoComplete="email"
                 />
@@ -210,8 +231,7 @@ export default function LoginView() {
                 disabled={submitting}
                 onClick={() => {
                   setResetMode(false);
-                  setResetSuccess('');
-                  setError('');
+                  clearFeedback();
                 }}
               >
                 <ArrowLeft size={14} />
@@ -308,8 +328,7 @@ export default function LoginView() {
                     onClick={() => {
                       setResetEmail(email.trim());
                       setResetMode(true);
-                      setResetSuccess('');
-                      setError('');
+                      clearFeedback();
                     }}
                   >
                     Olvide mi clave
@@ -322,7 +341,7 @@ export default function LoginView() {
           <div className="divider-text">o acceso rapido</div>
 
           <div className="stack-sm">
-            {typeof loginGoogle === 'function' && (
+            {googleAvailable ? (
               <button
                 type="button"
                 className="btn btn-outline"
@@ -350,6 +369,12 @@ export default function LoginView() {
                 </svg>
                 <span>Continuar con Google</span>
               </button>
+            ) : (
+              loginAvailability?.google === false && (
+                <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', textAlign: 'center' }}>
+                  Acceso con Google deshabilitado; inicia con correo y clave o Modo Demo.
+                </div>
+              )
             )}
 
             <button

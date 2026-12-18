@@ -17,6 +17,8 @@ import pb, {
   loginGoogle as pbLoginGoogle,
   logoutPB,
   requestPasswordReset as pbRequestPasswordReset,
+  confirmPasswordReset as pbConfirmPasswordReset,
+  getLoginAvailability,
   fetchRole,
   listRoles as pbListRoles,
   setRole as pbSetRole,
@@ -28,6 +30,7 @@ import pb, {
   pingPB,
   uploadProductMedia as pbUploadProductMedia,
 } from '../lib/pocketbase.js';
+import { can, ACTIONS } from '../lib/permissions.js';
 import {
   fetchBcvRate,
   fetchParaleloRef,
@@ -262,6 +265,19 @@ function normalizeRoleValue(rawRole, email) {
   if (r === 'admin' || r === 'owner') return 'admin';
   if (r === 'collaborator' || r === 'colaborador' || r === 'editor') return 'collaborator';
   return 'regular';
+}
+
+function normalizeProofRef(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .trim();
+}
+
+function assertCanPerform(role, action) {
+  if (!can(role, action)) {
+    throw new Error('Solo un administrador puede realizar esta accion.');
+  }
 }
 
 function extractRateValue(res) {
@@ -668,6 +684,11 @@ export function computeSaleDraft(
     nonNegNum(payload?.changeBs, changeUsd > 0 ? changeUsd * rateApplied : 0),
   );
   const saleNotes = String(payload?.notes ?? payload?.note ?? '').trim();
+  const paymentProofHash = String(payload?.paymentProofHash ?? payload?.proofHash ?? '').trim();
+  const rawProofMeta = payload?.paymentProofMeta ?? payload?.proofMeta ?? null;
+  const hasProofMeta = Boolean(
+    rawProofMeta && (typeof rawProofMeta !== 'object' || Object.keys(rawProofMeta).length > 0),
+  );
 
   let paidUsd = totalUsd;
   let balanceDueUsd = 0;
@@ -700,6 +721,8 @@ export function computeSaleDraft(
         createdAt: nowIso,
         ...(pagoMovilAccountId ? { accountId: pagoMovilAccountId } : {}),
         ...(pagoMovilAccountLabel ? { accountLabel: pagoMovilAccountLabel } : {}),
+        ...(paymentProofHash ? { proofHash: paymentProofHash } : {}),
+        ...(hasProofMeta ? { proofMeta: rawProofMeta } : {}),
       });
     }
   }
@@ -731,6 +754,8 @@ export function computeSaleDraft(
     paymentMethod,
     ...(pagoMovilAccountId ? { pagoMovilAccountId } : {}),
     ...(pagoMovilAccountLabel ? { pagoMovilAccountLabel } : {}),
+    ...(paymentProofHash ? { paymentProofHash } : {}),
+    ...(hasProofMeta ? { paymentProofMeta: rawProofMeta } : {}),
     paymentSplits,
     paymentRef,
     reference: paymentRef,
@@ -776,6 +801,10 @@ export function applyDebtPaymentDraft(
     notes = '',
     accountId = '',
     accountLabel = '',
+    proofHash = '',
+    paymentProofHash = '',
+    proofMeta = null,
+    paymentProofMeta = null,
   } = {},
   {
     settings = DEFAULT_SETTINGS,
@@ -830,6 +859,12 @@ export function applyDebtPaymentDraft(
     }
   }
 
+  const cleanProofHash = String(proofHash || paymentProofHash || '').trim();
+  const rawProofMeta = proofMeta ?? paymentProofMeta ?? null;
+  const hasProofMeta = Boolean(
+    rawProofMeta && (typeof rawProofMeta !== 'object' || Object.keys(rawProofMeta).length > 0),
+  );
+
   const paymentRecord = {
     id: makeId('pay_'),
     amountUsd: appliedUsd,
@@ -842,6 +877,8 @@ export function applyDebtPaymentDraft(
     createdAt: nowIso,
     ...(cleanAccountId ? { accountId: cleanAccountId } : {}),
     ...(cleanAccountLabel ? { accountLabel: cleanAccountLabel } : {}),
+    ...(cleanProofHash ? { proofHash: cleanProofHash } : {}),
+    ...(hasProofMeta ? { proofMeta: rawProofMeta } : {}),
   };
 
   const nextPayments = [...existingPayments, paymentRecord];
@@ -1263,6 +1300,10 @@ export function StoreProvider({ children }) {
     return 'local';
   });
   const [lastSyncedAt, setLastSyncedAt] = useState('');
+  const [loginAvailability, setLoginAvailability] = useState({
+    password: true,
+    google: true,
+  });
 
   // Refs para control de sincronizacion y prevencion de bucles realtime
   const hydratedRef = useRef({});
@@ -1272,6 +1313,7 @@ export function StoreProvider({ children }) {
   const errorSetRef = useRef(new Set());
   const hydratingPromiseRef = useRef(null);
   const latestFetchedBcvRef = useRef(null);
+  const lastSmartRefreshAtRef = useRef(0);
 
   const isDemo = Boolean(!pbAuth && demoSession);
 
@@ -1507,6 +1549,33 @@ export function StoreProvider({ children }) {
     recomputeSyncStatus();
   }, [recomputeSyncStatus, online, hasCloudAccess, isDemo]);
 
+  // ---- Disponibilidad de metodos de acceso sin bloquear render ----
+  useEffect(() => {
+    let alive = true;
+    if (typeof getLoginAvailability !== 'function') {
+      return () => {
+        alive = false;
+      };
+    }
+
+    Promise.resolve()
+      .then(() => getLoginAvailability())
+      .then((res) => {
+        if (!alive || !res || typeof res !== 'object') return;
+        setLoginAvailability((prev) => ({
+          password: res.password !== undefined ? Boolean(res.password) : prev.password,
+          google: res.google !== undefined ? Boolean(res.google) : prev.google,
+        }));
+      })
+      .catch(() => {
+        // Mantener valores iniciales ante fallo de red
+      });
+
+    return () => {
+      alive = false;
+    };
+  }, []);
+
   // ---- Consultar rol del servidor cuando hay usuario PB ----
   useEffect(() => {
     let alive = true;
@@ -1587,6 +1656,7 @@ export function StoreProvider({ children }) {
       let anyError = false;
 
       try {
+        lastSmartRefreshAtRef.current = Date.now();
         const reachable = await pingPB();
         if (!reachable) {
           setSyncStatus('offline');
@@ -1788,44 +1858,84 @@ export function StoreProvider({ children }) {
   useDatasetSync({ name: 'movements', value: movements, ...syncCommon });
   useDatasetSync({ name: 'settings', value: settings, ...syncCommon });
 
-  // ---- Actualizacion automatica de tasa BCV al montar en segundo plano ----
+  // ---- Actualizacion automatica de tasa BCV/Paralelo y refresco inteligente ----
+  const syncRatesInBackground = useCallback(async () => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+    const [bcvRes, parRes] = await Promise.allSettled([
+      fetchBcvRate(),
+      fetchParaleloRef(),
+    ]);
+
+    const patch = {};
+    if (bcvRes.status === 'fulfilled') {
+      const rate = extractRateValue(bcvRes.value);
+      if (rate > 0) {
+        const updatedAt = extractRateDate(bcvRes.value);
+        latestFetchedBcvRef.current = { rate, updatedAt };
+        if (rate !== num(settingsRef.current.rateBcv, 0) || !settingsRef.current.rateUpdatedAt) {
+          patch.rateBcv = rate;
+          patch.rateUpdatedAt = updatedAt;
+        }
+      }
+    }
+    if (parRes.status === 'fulfilled' && parRes.value) {
+      const parRate = extractRateValue(parRes.value);
+      if (parRate > 0 && parRate !== num(settingsRef.current.rateParalelo, 0)) {
+        patch.rateParalelo = safeRound2(parRate);
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      commitSettings((prev) => ({ ...prev, ...patch }));
+    }
+    return true;
+  }, [commitSettings]);
+
   useEffect(() => {
-    let alive = true;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
-      return () => {
-        alive = false;
-      };
+      return undefined;
+    }
+    lastSmartRefreshAtRef.current = Date.now();
+    syncRatesInBackground().catch(() => {});
+    return undefined;
+  }, [syncRatesInBackground]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') {
+      return undefined;
     }
 
-    Promise.allSettled([fetchBcvRate(), fetchParaleloRef()]).then(([bcvRes, parRes]) => {
-      if (!alive) return;
-      const patch = {};
-      if (bcvRes.status === 'fulfilled') {
-        const rate = extractRateValue(bcvRes.value);
-        if (rate > 0) {
-          const updatedAt = extractRateDate(bcvRes.value);
-          latestFetchedBcvRef.current = { rate, updatedAt };
-          if (rate !== num(settingsRef.current.rateBcv, 0) || !settingsRef.current.rateUpdatedAt) {
-            patch.rateBcv = rate;
-            patch.rateUpdatedAt = updatedAt;
-          }
-        }
+    const triggerSmartRefresh = () => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+
+      const now = Date.now();
+      if (now - lastSmartRefreshAtRef.current < 45000) return;
+      lastSmartRefreshAtRef.current = now;
+
+      if (!isDemo && hasCloudAccess) {
+        hydrateFromCloud().catch(() => {});
       }
-      if (parRes.status === 'fulfilled' && parRes.value) {
-        const parRate = extractRateValue(parRes.value);
-        if (parRate > 0 && parRate !== num(settingsRef.current.rateParalelo, 0)) {
-          patch.rateParalelo = safeRound2(parRate);
-        }
+      syncRatesInBackground().catch(() => {});
+    };
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        triggerSmartRefresh();
       }
-      if (Object.keys(patch).length > 0) {
-        commitSettings((prev) => ({ ...prev, ...patch }));
-      }
-    });
+    };
+
+    const handleOnlineRefresh = () => {
+      triggerSmartRefresh();
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    window.addEventListener('online', handleOnlineRefresh);
 
     return () => {
-      alive = false;
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.removeEventListener('online', handleOnlineRefresh);
     };
-  }, [commitSettings]);
+  }, [isDemo, hasCloudAccess, hydrateFromCloud, syncRatesInBackground]);
 
   // ---- Acciones de Auth ----
   const loginPassword = useCallback(
@@ -1918,6 +2028,15 @@ export function StoreProvider({ children }) {
     setLoading(true);
     try {
       return await pbRequestPasswordReset(email);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const confirmPasswordReset = useCallback(async (token, password, passwordConfirm) => {
+    setLoading(true);
+    try {
+      return await pbConfirmPasswordReset(token, password, passwordConfirm);
     } finally {
       setLoading(false);
     }
@@ -2064,6 +2183,9 @@ export function StoreProvider({ children }) {
 
   const deleteProduct = useCallback(
     (id) => {
+      if (!isDemo && pbAuth) {
+        assertCanPerform(role, ACTIONS.INVENTORY_DELETE);
+      }
       if (!id) return false;
       const existing = productsRef.current.find((p) => p.id === id);
       if (!existing) return false;
@@ -2073,7 +2195,7 @@ export function StoreProvider({ children }) {
       if (pbAuth && (!online || !connected)) markDirty('products', id);
       return true;
     },
-    [commitProducts, pbAuth, online, connected, markDirty],
+    [isDemo, pbAuth, role, commitProducts, online, connected, markDirty],
   );
 
   const adjustStock = useCallback(
@@ -2201,6 +2323,90 @@ export function StoreProvider({ children }) {
   );
 
   // ---- Ventas / POS ----
+  const findDuplicateProof = useCallback(
+    ({ sha256Hash = '', reference = '', excludeSaleId = '' } = {}) => {
+      const cleanSha = String(sha256Hash || '').trim().toLowerCase();
+      const cleanRef = normalizeProofRef(reference);
+      const hasSha = cleanSha.length > 0;
+      const hasRef = cleanRef.length >= 4;
+
+      if (!hasSha && !hasRef) {
+        return { duplicateSha: false, duplicateRef: false, matchedFolio: '' };
+      }
+
+      let duplicateSha = false;
+      let duplicateRef = false;
+      let shaFolio = '';
+      let refFolio = '';
+
+      const list = Array.isArray(salesRef.current) ? salesRef.current : [];
+      for (const s of list) {
+        if (!s || s.status === 'anulada') continue;
+        if (excludeSaleId && s.id === excludeSaleId) continue;
+
+        const folioLabel = String(s.folio || s.id || '').trim();
+
+        if (hasSha && !duplicateSha) {
+          const saleSha = String(s.paymentProofHash || '').trim().toLowerCase();
+          const paymentMatchedSha = Array.isArray(s.payments)
+            ? s.payments.some(
+                (p) => String(p?.proofHash || '').trim().toLowerCase() === cleanSha,
+              )
+            : false;
+          if ((saleSha && saleSha === cleanSha) || paymentMatchedSha) {
+            duplicateSha = true;
+            shaFolio = folioLabel;
+          }
+        }
+
+        if (hasRef && !duplicateRef) {
+          const refCandidates = [s.paymentRef, s.reference];
+          if (Array.isArray(s.paymentSplits)) {
+            for (const sp of s.paymentSplits) {
+              if (sp?.ref || sp?.reference) refCandidates.push(sp.ref ?? sp.reference);
+            }
+          }
+          if (Array.isArray(s.payments)) {
+            for (const p of s.payments) {
+              if (p?.ref || p?.reference) refCandidates.push(p.ref ?? p.reference);
+            }
+          }
+
+          const matchedRef = refCandidates.some((raw) => {
+            const str = String(raw || '').trim();
+            if (!str) return false;
+            if (normalizeProofRef(str) === cleanRef) return true;
+            if (str.includes('|') || str.includes(':')) {
+              const segments = str.split('|');
+              for (const seg of segments) {
+                const part = seg.includes(':') ? seg.split(':').slice(1).join(':') : seg;
+                const normSeg = normalizeProofRef(part);
+                if (normSeg.length >= 4 && normSeg === cleanRef) return true;
+              }
+            }
+            return false;
+          });
+
+          if (matchedRef) {
+            duplicateRef = true;
+            refFolio = folioLabel;
+          }
+        }
+
+        if ((!hasSha || duplicateSha) && (!hasRef || duplicateRef)) {
+          break;
+        }
+      }
+
+      return {
+        duplicateSha,
+        duplicateRef,
+        matchedFolio: shaFolio || refFolio || '',
+      };
+    },
+    [],
+  );
+
   const createSale = useCallback(
     (payload) => {
       const draft = computeSaleDraft(payload, {
@@ -2261,6 +2467,9 @@ export function StoreProvider({ children }) {
 
   const cancelSale = useCallback(
     (saleId, reason = '') => {
+      if (!isDemo && pbAuth) {
+        assertCanPerform(role, ACTIONS.SALE_VOID);
+      }
       if (!saleId) return null;
       const sale = salesRef.current.find((s) => s.id === saleId);
       const result = restoreStockFromVoid(sale, productsRef.current, { reason, user });
@@ -2283,11 +2492,13 @@ export function StoreProvider({ children }) {
       return result.sale;
     },
     [
+      isDemo,
+      pbAuth,
+      role,
       user,
       commitProducts,
       commitMovements,
       commitSales,
-      pbAuth,
       online,
       connected,
       markDirty,
@@ -2304,13 +2515,28 @@ export function StoreProvider({ children }) {
         notes = '',
         accountId = '',
         accountLabel = '',
+        proofHash = '',
+        paymentProofHash = '',
+        proofMeta = null,
+        paymentProofMeta = null,
       } = {},
     ) => {
       if (!saleId) return null;
       const sale = salesRef.current.find((s) => s.id === saleId);
       const updatedSale = applyDebtPaymentDraft(
         sale,
-        { amountUsd, method, ref, notes, accountId, accountLabel },
+        {
+          amountUsd,
+          method,
+          ref,
+          notes,
+          accountId,
+          accountLabel,
+          proofHash,
+          paymentProofHash,
+          proofMeta,
+          paymentProofMeta,
+        },
         { settings: settingsRef.current, rateMode, user },
       );
       if (!updatedSale) return null;
@@ -2382,6 +2608,9 @@ export function StoreProvider({ children }) {
 
   const deleteExpense = useCallback(
     (id) => {
+      if (!isDemo && pbAuth) {
+        assertCanPerform(role, ACTIONS.EXPENSE_DELETE);
+      }
       if (!id) return false;
       const exists = expensesRef.current.some((e) => e.id === id);
       if (!exists) return false;
@@ -2389,7 +2618,7 @@ export function StoreProvider({ children }) {
       if (pbAuth && (!online || !connected)) markDirty('expenses', id);
       return true;
     },
-    [commitExpenses, pbAuth, online, connected, markDirty],
+    [isDemo, pbAuth, role, commitExpenses, online, connected, markDirty],
   );
 
   // ---- Configuracion, Tasas y Backup ----
@@ -2632,12 +2861,14 @@ export function StoreProvider({ children }) {
       syncStatus,
       lastSyncedAt,
       loading,
+      loginAvailability,
       loginPassword,
       register,
       loginGoogle,
       loginDemo,
       logout,
       requestPasswordReset,
+      confirmPasswordReset,
       reloadFromCloud,
       // Estado
       products,
@@ -2661,6 +2892,7 @@ export function StoreProvider({ children }) {
       addCustomer,
       updateCustomer,
       // Ventas / POS
+      findDuplicateProof,
       createSale,
       cancelSale,
       registerDebtPayment,
@@ -2690,12 +2922,14 @@ export function StoreProvider({ children }) {
       syncStatus,
       lastSyncedAt,
       loading,
+      loginAvailability,
       loginPassword,
       register,
       loginGoogle,
       loginDemo,
       logout,
       requestPasswordReset,
+      confirmPasswordReset,
       reloadFromCloud,
       products,
       sales,
@@ -2714,6 +2948,7 @@ export function StoreProvider({ children }) {
       uploadProductMedia,
       addCustomer,
       updateCustomer,
+      findDuplicateProof,
       createSale,
       cancelSale,
       registerDebtPayment,

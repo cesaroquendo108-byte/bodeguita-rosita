@@ -12,7 +12,9 @@ import {
   Copy,
   DollarSign,
   Download,
+  Image as ImageIcon,
   Layers,
+  Lock,
   Package,
   PauseCircle,
   Percent,
@@ -23,8 +25,10 @@ import {
   Wallet,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs, formatUsd, round2 } from '../lib/rates.js';
+import { currentCaracasDate, formatBs, formatUsd, round2 } from '../lib/rates.js';
 import { exportSalesExcel } from '../lib/exportExcel.js';
+import { renderDailyClosePngBlob, shareOrDownloadPng } from '../lib/receiptCanvas.js';
+import { can, ACTIONS } from '../lib/permissions.js';
 import {
   buildDailyCloseWhatsAppReport,
   computeCashDrawerBreakdown,
@@ -91,10 +95,15 @@ export default function DashboardView({ onGoTab }) {
     settings = {},
     activeRate = 0,
     openDebtsByCustomer = [],
+    role,
+    isDemo = false,
   } = useStore();
+
+  const canExportExcel = can(role, ACTIONS.EXPORT_EXCEL, { isDemo });
 
   const [period, setPeriod] = useState('hoy');
   const [exporting, setExporting] = useState(false);
+  const [exportingPng, setExportingPng] = useState(false);
   const [exportError, setExportError] = useState('');
   const [copied, setCopied] = useState(false);
   const [topMetric, setTopMetric] = useState('revenue');
@@ -309,8 +318,41 @@ export default function DashboardView({ onGoTab }) {
     }
   };
 
+  const handleShareClosePng = async () => {
+    if (exportingPng) return;
+    setExportError('');
+    setExportingPng(true);
+    try {
+      const businessName = settings?.businessName || 'Bodeguita Rosita';
+      const blob = await renderDailyClosePngBlob({
+        businessName,
+        periodLabel,
+        summary,
+        drawer,
+        activeRate,
+        now,
+      });
+      const dateStamp = currentCaracasDate(now);
+      const safePeriod =
+        String(period || 'hoy')
+          .replace(/[^a-z0-9_-]+/gi, '-')
+          .toLowerCase() || 'hoy';
+      const filename = `cierre-${safePeriod}-${dateStamp}.png`;
+      await shareOrDownloadPng(
+        blob,
+        filename,
+        `Cierre de Caja - ${businessName} (${periodLabel})`,
+        `Resumen financiero y arqueo de caja (${periodLabel})`,
+      );
+    } catch (err) {
+      setExportError(String(err?.message || 'No se pudo generar la imagen PNG del cierre.'));
+    } finally {
+      setExportingPng(false);
+    }
+  };
+
   const handleExport = async () => {
-    if (typeof exportSalesExcel !== 'function' || exporting) return;
+    if (!canExportExcel || typeof exportSalesExcel !== 'function' || exporting) return;
     setExportError('');
     setExporting(true);
     try {
@@ -379,6 +421,16 @@ export default function DashboardView({ onGoTab }) {
               <span>{copied ? 'Copiado' : 'Copiar cierre'}</span>
             </button>
 
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={handleShareClosePng}
+              disabled={exportingPng}
+            >
+              <ImageIcon size={14} />
+              <span>{exportingPng ? 'Generando PNG...' : 'Imagen PNG'}</span>
+            </button>
+
             <a
               className="btn btn-success btn-sm"
               href={
@@ -401,9 +453,10 @@ export default function DashboardView({ onGoTab }) {
               type="button"
               className="btn btn-dark btn-sm"
               onClick={handleExport}
-              disabled={exporting}
+              disabled={!canExportExcel || exporting}
+              title={!canExportExcel ? 'Solo administrador' : 'Exportar cierre a Excel (.xlsx)'}
             >
-              <Download size={14} />
+              {!canExportExcel ? <Lock size={14} /> : <Download size={14} />}
               <span>{exporting ? 'Exportando...' : 'Exportar cierre Excel'}</span>
             </button>
           </div>

@@ -17,7 +17,8 @@ import {
   ArrowUpDown,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs } from '../lib/rates.js';
+import { formatBs, formatCaracasDateTime } from '../lib/rates.js';
+import { getRoleLabel } from '../lib/permissions.js';
 
 const NAV_ITEMS = [
   { id: 'pos', label: 'Caja POS', shortLabel: 'Pos', icon: ShoppingBag },
@@ -102,6 +103,9 @@ export default function Layout({ activeTab, setActiveTab, loading, children }) {
   const formattedSyncTime = useMemo(() => {
     if (!lastSyncedAt) return null;
     try {
+      if (typeof formatCaracasDateTime === 'function') {
+        return formatCaracasDateTime(lastSyncedAt) || null;
+      }
       const d = new Date(lastSyncedAt);
       if (Number.isNaN(d.getTime())) return null;
       return d.toLocaleTimeString('es-VE', { hour: '2-digit', minute: '2-digit' });
@@ -109,6 +113,13 @@ export default function Layout({ activeTab, setActiveTab, loading, children }) {
       return null;
     }
   }, [lastSyncedAt]);
+
+  const roleLabel = useMemo(() => {
+    if (typeof getRoleLabel === 'function') {
+      return getRoleLabel(role, isDemo);
+    }
+    return role || (isDemo ? 'demo' : 'usuario');
+  }, [role, isDemo]);
 
   const activeNavObj = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
 
@@ -177,9 +188,12 @@ export default function Layout({ activeTab, setActiveTab, loading, children }) {
           </button>
 
           <div className="row-between" style={{ fontSize: 12, color: '#A1A1AA' }}>
-            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <span
+              style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}
+              title={formattedSyncTime ? `Ultima sincronizacion: ${formattedSyncTime}` : undefined}
+            >
               <span className={syncDotClass} />
-              <span>{syncLabel}</span>
+              <span className="truncate">{syncLabel}</span>
             </span>
             {!isDemo && (
               <button
@@ -195,18 +209,31 @@ export default function Layout({ activeTab, setActiveTab, loading, children }) {
                 }}
                 onClick={handleReload}
                 disabled={syncingManual}
-                title="Recargar datos desde la nube"
+                title={
+                  formattedSyncTime
+                    ? `Recargar datos desde la nube (Act: ${formattedSyncTime})`
+                    : 'Recargar datos desde la nube'
+                }
               >
                 <RefreshCw size={13} className={syncingManual ? 'spin' : ''} />
               </button>
             )}
           </div>
 
+          {formattedSyncTime && !isDemo && (
+            <div
+              style={{ fontSize: 11, color: '#A1A1AA', marginTop: -4 }}
+              title={`Hora de Caracas: ${formattedSyncTime}`}
+            >
+              Act: <span className="mono">{formattedSyncTime}</span>
+            </div>
+          )}
+
           <div className="sidebar-user">
             <div className="sidebar-user-meta">
               <div className="sidebar-user-name">{user?.name || user?.email || 'Operador'}</div>
               <div className="sidebar-user-role">
-                {role || (isDemo ? 'demo' : 'usuario')}
+                {roleLabel}
               </div>
             </div>
             <button
@@ -240,9 +267,16 @@ export default function Layout({ activeTab, setActiveTab, loading, children }) {
             <div className="brand-title truncate" style={{ fontSize: 14 }}>
               {businessName}
             </div>
-            <div className="brand-subtitle" style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+            <div
+              className="brand-subtitle truncate"
+              style={{ display: 'flex', alignItems: 'center', gap: 5 }}
+              title={formattedSyncTime ? `Ultima sincronizacion: ${formattedSyncTime}` : undefined}
+            >
               <span className={syncDotClass} />
-              <span>{syncLabel}</span>
+              <span className="truncate">
+                {syncLabel}
+                {formattedSyncTime ? ` · ${formattedSyncTime}` : ''}
+              </span>
             </div>
           </div>
         </div>
@@ -291,7 +325,10 @@ export default function Layout({ activeTab, setActiveTab, loading, children }) {
 
           <div className="row-gap">
             {formattedSyncTime && (
-              <span style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+              <span
+                style={{ fontSize: 12, color: 'var(--ink-muted)' }}
+                title={`Ultima sincronizacion (Caracas): ${formattedSyncTime}`}
+              >
                 Act: <span className="mono">{formattedSyncTime}</span>
               </span>
             )}
@@ -421,7 +458,7 @@ export default function Layout({ activeTab, setActiveTab, loading, children }) {
                   <span style={{ fontSize: 12.5, color: 'var(--ink-secondary)', fontWeight: 600 }}>
                     Usuario activo
                   </span>
-                  <span className="badge badge-dark">{role || (isDemo ? 'demo' : 'usuario')}</span>
+                  <span className="badge badge-dark">{roleLabel}</span>
                 </div>
                 <div style={{ fontWeight: 700, fontSize: 14 }}>
                   {user?.name || user?.email || 'Operador'}

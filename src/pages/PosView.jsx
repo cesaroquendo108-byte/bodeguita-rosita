@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Search,
   X,
@@ -14,10 +14,97 @@ import {
   ArrowUpDown,
   Copy,
   Smartphone,
+  Camera,
 } from 'lucide-react';
+import pb from '../lib/pocketbase.js';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs, formatUsd, round2 } from '../lib/rates.js';
+import { formatBs, formatUsd, parseVeNumber, round2 } from '../lib/rates.js';
+import { matchesSearchQuery } from '../lib/search.js';
+import { computeFileSha256, verifyPaymentProofClient } from '../lib/paymentProof.js';
 import ReceiptModal from '../components/ReceiptModal.jsx';
+
+const POS_DRAFT_STORAGE_KEY = 'rosita_pos_draft_v1';
+
+function numVe(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const parsed = parseVeNumber(value, 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function readInitialPosDraft() {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(POS_DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+async function copyPlainText(text) {
+  const value = String(text || '').trim();
+  if (!value) return false;
+  try {
+    await navigator.clipboard.writeText(value);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = value;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.left = '-9999px';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+}
+
+function buildOcrPillResult({ ocrRes, dupCheck, expectedBs, detectedRef }) {
+  if (dupCheck?.duplicateSha || dupCheck?.duplicateRef) {
+    const folioTag = dupCheck.matchedFolio ? ` (${dupCheck.matchedFolio})` : '';
+    return {
+      tone: 'danger',
+      pillText: dupCheck.duplicateSha ? `Imagen ya usada${folioTag}` : `Ref duplicada${folioTag}`,
+      detailText: 'Este comprobante o referencia ya aparece en otra operacion.',
+    };
+  }
+  if (ocrRes?.status === 'verified') {
+    const parts = [
+      'Verificado',
+      detectedRef ? `Ref ${detectedRef}` : '',
+      ocrRes.amountBs ? formatBs(ocrRes.amountBs) : '',
+    ].filter(Boolean);
+    return {
+      tone: 'verified',
+      pillText: parts.join(' · '),
+      detailText: ocrRes.bank ? `Banco: ${ocrRes.bank}` : '',
+    };
+  }
+  if (ocrRes?.status === 'amount_mismatch') {
+    return {
+      tone: 'warning',
+      pillText: ocrRes.amountBs ? `Monto distinto: ${formatBs(ocrRes.amountBs)}` : 'Monto no coincide',
+      detailText: expectedBs > 0 ? `Esperado aprox.: ${formatBs(expectedBs)}` : '',
+    };
+  }
+  const reason =
+    Array.isArray(ocrRes?.suspicionReasons) && ocrRes.suspicionReasons.length > 0
+      ? ocrRes.suspicionReasons[0]
+      : ocrRes?.error || '';
+  return {
+    tone: 'neutral',
+    pillText: ocrRes?.ok === false ? 'OCR no disponible - manual' : 'Revisar manualmente',
+    detailText: reason,
+  };
+}
 
 const PAYMENT_METHODS = [
   { id: 'efectivo_usd', label: 'Efectivo USD' },
@@ -49,9 +136,17 @@ export default function PosView({ onGoInventory }) {
     updateProduct,
     addCustomer,
     createSale,
+    findDuplicateProof,
   } = useStore();
 
+  const initialDraftRef = useRef(undefined);
+  if (initialDraftRef.current === undefined) {
+    initialDraftRef.current = readInitialPosDraft();
+  }
+  const initialDraft = initialDraftRef.current;
+
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [selectedCategory, setSelectedCategory] = useState('Todas');
   const [onlyZeroPrice, setOnlyZeroPrice] = useState(false);
 
@@ -59,28 +154,131 @@ export default function PosView({ onGoInventory }) {
   const [priceDrafts, setPriceDrafts] = useState({});
   const [savingPriceId, setSavingPriceId] = useState(null);
 
-  // Cart & Checkout state
-  const [cart, setCart] = useState([]);
+  // Cart & Checkout state (restaurado desde borrador local si existe)
+  const [cart, setCart] = useState(() =>
+    Array.isArray(initialDraft?.cart) ? initialDraft.cart : [],
+  );
   const [mobileCartOpen, setMobileCartOpen] = useState(false);
-  const [customerId, setCustomerId] = useState('');
+  const [customerId, setCustomerId] = useState(() =>
+    typeof initialDraft?.customerId === 'string' ? initialDraft.customerId : '',
+  );
   const [newCustOpen, setNewCustOpen] = useState(false);
   const [newCustName, setNewCustName] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
+  const [newCustCedula, setNewCustCedula] = useState('');
 
-  const [discountUsd, setDiscountUsd] = useState('');
-  const [paymentMethod, setPaymentMethod] = useState('efectivo_usd');
-  const [pagoMovilAccountId, setPagoMovilAccountId] = useState('');
-  const [reference, setReference] = useState('');
-  const [mixtoAmounts, setMixtoAmounts] = useState(EMPTY_MIXTO_AMOUNTS);
+  const [discountUsd, setDiscountUsd] = useState(() =>
+    typeof initialDraft?.discountUsd === 'string' ? initialDraft.discountUsd : '',
+  );
+  const [paymentMethod, setPaymentMethod] = useState(() =>
+    typeof initialDraft?.paymentMethod === 'string' && initialDraft.paymentMethod
+      ? initialDraft.paymentMethod
+      : 'efectivo_usd',
+  );
+  const [pagoMovilAccountId, setPagoMovilAccountId] = useState(() =>
+    typeof initialDraft?.pagoMovilAccountId === 'string' ? initialDraft.pagoMovilAccountId : '',
+  );
+  const [reference, setReference] = useState(() =>
+    typeof initialDraft?.reference === 'string' ? initialDraft.reference : '',
+  );
+  const [mixtoAmounts, setMixtoAmounts] = useState(() => ({
+    ...EMPTY_MIXTO_AMOUNTS,
+    ...(initialDraft?.mixtoAmounts && typeof initialDraft.mixtoAmounts === 'object'
+      ? initialDraft.mixtoAmounts
+      : {}),
+  }));
   const [receivedInput, setReceivedInput] = useState('');
   const [receivedCurrency, setReceivedCurrency] = useState('USD');
   const [fiadoAbonoUsd, setFiadoAbonoUsd] = useState('');
-  const [saleNote, setSaleNote] = useState('');
+  const [saleNote, setSaleNote] = useState(() =>
+    typeof initialDraft?.saleNote === 'string' ? initialDraft.saleNote : '',
+  );
+
+  const [proofHash, setProofHash] = useState('');
+  const [proofPreview, setProofPreview] = useState('');
+  const [proofLoading, setProofLoading] = useState(false);
+  const [proofPill, setProofPill] = useState(null);
+  const [proofMeta, setProofMeta] = useState(null);
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [lastSale, setLastSale] = useState(null);
   const [copiedPmId, setCopiedPmId] = useState(null);
+  const [copiedChipKey, setCopiedChipKey] = useState(null);
+
+  useEffect(() => {
+    return () => {
+      if (proofPreview) {
+        try {
+          URL.revokeObjectURL(proofPreview);
+        } catch {
+          /* noop */
+        }
+      }
+    };
+  }, [proofPreview]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.localStorage) return undefined;
+    const timer = setTimeout(() => {
+      try {
+        const hasMixto = Object.values(mixtoAmounts).some((v) => String(v || '').trim() !== '');
+        const hasDraftData =
+          cart.length > 0 ||
+          Boolean(customerId) ||
+          Boolean(String(discountUsd || '').trim()) ||
+          Boolean(String(reference || '').trim()) ||
+          Boolean(String(saleNote || '').trim()) ||
+          hasMixto;
+        if (!hasDraftData) {
+          window.localStorage.removeItem(POS_DRAFT_STORAGE_KEY);
+          return;
+        }
+        window.localStorage.setItem(
+          POS_DRAFT_STORAGE_KEY,
+          JSON.stringify({
+            cart,
+            customerId,
+            discountUsd,
+            paymentMethod,
+            pagoMovilAccountId,
+            reference,
+            mixtoAmounts,
+            saleNote,
+          }),
+        );
+      } catch {
+        /* ignore quota errors */
+      }
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [
+    cart,
+    customerId,
+    discountUsd,
+    paymentMethod,
+    pagoMovilAccountId,
+    reference,
+    mixtoAmounts,
+    saleNote,
+  ]);
+
+  const clearPosProof = () => {
+    setProofHash('');
+    setProofLoading(false);
+    setProofPill(null);
+    setProofMeta(null);
+    setProofPreview((prev) => {
+      if (prev) {
+        try {
+          URL.revokeObjectURL(prev);
+        } catch {
+          /* noop */
+        }
+      }
+      return '';
+    });
+  };
 
   const activePagoMovilAccounts = useMemo(() => {
     const list = Array.isArray(settings?.pagoMovilAccounts) ? settings.pagoMovilAccounts : [];
@@ -97,18 +295,19 @@ export default function PosView({ onGoInventory }) {
 
   const handleCopyPagoMovil = async (acc) => {
     const text = `${acc.bank || 'BDV'} ${acc.phone || ''} ${acc.cedula || ''}`.trim();
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
+    const ok = await copyPlainText(text);
+    if (ok) {
+      setCopiedPmId(acc.id);
+      setTimeout(() => setCopiedPmId((curr) => (curr === acc.id ? null : curr)), 1800);
     }
-    setCopiedPmId(acc.id);
-    setTimeout(() => setCopiedPmId(null), 1800);
+  };
+
+  const handleCopyPmChip = async (chipKey, value) => {
+    const ok = await copyPlainText(value);
+    if (ok) {
+      setCopiedChipKey(chipKey);
+      setTimeout(() => setCopiedChipKey((curr) => (curr === chipKey ? null : curr)), 1600);
+    }
   };
 
   const bcvRate = Number(settings?.rateBcv || settings?.bcvRate || activeRate || 940.77);
@@ -150,20 +349,16 @@ export default function PosView({ onGoInventory }) {
   );
 
   const filteredProducts = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const hasQ = Boolean(String(deferredQuery || '').trim());
     return activeProducts.filter((p) => {
       const cat = p?.category || p?.categoria;
       const name = p?.name || p?.nombre || '';
       if (onlyZeroPrice && Number(p?.precioUnidadUsd || 0) > 0) return false;
       if (selectedCategory !== 'Todas' && cat !== selectedCategory) return false;
-      if (!q) return true;
-      const haystack = [name, p?.sku, p?.brand, cat, p?.calibre]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(q);
+      if (!hasQ) return true;
+      return matchesSearchQuery([name, p?.sku, p?.brand, cat, p?.calibre], deferredQuery);
     });
-  }, [activeProducts, query, selectedCategory, onlyZeroPrice]);
+  }, [activeProducts, deferredQuery, selectedCategory, onlyZeroPrice]);
 
   // Calculate total units already reserved in cart per productId
   const reservedUnitsByProduct = useMemo(() => {
@@ -196,9 +391,9 @@ export default function PosView({ onGoInventory }) {
   const handleSaveInlinePrice = async (product) => {
     const draft = priceDrafts[product.id];
     if (!draft) return;
-    const unitPrice = round2(Number(draft.unit || 0));
+    const unitPrice = round2(numVe(draft.unit));
     const unitsPerBox = Math.max(1, Number(product.unidadesPorCaja || 1));
-    let boxPrice = round2(Number(draft.box || 0));
+    let boxPrice = round2(numVe(draft.box));
     if (boxPrice <= 0 && unitPrice > 0 && unitsPerBox > 1) {
       boxPrice = round2(unitPrice * unitsPerBox);
     }
@@ -222,8 +417,9 @@ export default function PosView({ onGoInventory }) {
     }
   };
 
-  const addToCart = (product, mode = 'unidad') => {
+  const addToCart = (product, mode = 'unidad', qtyDelta = 1) => {
     setErrorMsg('');
+    const stepQty = Math.max(1, Math.floor(Number(qtyDelta) || 1));
     const unitPrice = Number(product.precioUnidadUsd || 0);
     const unitsPerBox = Math.max(1, Number(product.unidadesPorCaja || 1));
     const boxPrice =
@@ -243,7 +439,7 @@ export default function PosView({ onGoInventory }) {
     setCart((prev) => {
       const idx = prev.findIndex((i) => i.productId === product.id && i.mode === mode);
       if (idx >= 0) {
-        return prev.map((item, i) => (i === idx ? { ...item, qty: item.qty + 1 } : item));
+        return prev.map((item, i) => (i === idx ? { ...item, qty: item.qty + stepQty } : item));
       }
       return [
         ...prev,
@@ -251,7 +447,7 @@ export default function PosView({ onGoInventory }) {
           productId: product.id,
           name: prodName,
           mode,
-          qty: 1,
+          qty: stepQty,
           unitPriceUsd: chosenPrice,
           unidadesPorCaja: unitsPerBox,
           baseUnitPriceUsd: unitPrice,
@@ -292,7 +488,7 @@ export default function PosView({ onGoInventory }) {
   };
 
   const updateCartItemPrice = (index, val) => {
-    const parsed = Math.max(0, Number(val || 0));
+    const parsed = Math.max(0, numVe(val));
     setCart((prev) =>
       prev.map((item, i) => (i === index ? { ...item, unitPriceUsd: parsed } : item)),
     );
@@ -306,11 +502,11 @@ export default function PosView({ onGoInventory }) {
     () => round2(cart.reduce((acc, item) => acc + item.qty * Number(item.unitPriceUsd || 0), 0)),
     [cart],
   );
-  const discountNum = Math.min(subtotalUsd, Math.max(0, round2(Number(discountUsd || 0))));
+  const discountNum = Math.min(subtotalUsd, Math.max(0, round2(numVe(discountUsd))));
   const totalUsd = round2(Math.max(0, subtotalUsd - discountNum));
   const totalBs = round2(totalUsd * currentRate);
 
-  const receivedNum = Math.max(0, Number(receivedInput || 0));
+  const receivedNum = Math.max(0, numVe(receivedInput));
   const receivedUsdEquivalent = useMemo(() => {
     if (receivedNum <= 0) return 0;
     if (receivedCurrency === 'BS') {
@@ -321,11 +517,11 @@ export default function PosView({ onGoInventory }) {
 
   const mixtoBreakdown = useMemo(() => {
     const rate = currentRate > 0 ? currentRate : 0;
-    const usdCash = Math.max(0, round2(Number(mixtoAmounts.efectivo_usd || 0)));
-    const pmBs = Math.max(0, round2(Number(mixtoAmounts.pago_movil || 0)));
-    const zelleUsd = Math.max(0, round2(Number(mixtoAmounts.zelle || 0)));
-    const bsCash = Math.max(0, round2(Number(mixtoAmounts.efectivo_bs || 0)));
-    const puntoBs = Math.max(0, round2(Number(mixtoAmounts.punto || 0)));
+    const usdCash = Math.max(0, round2(numVe(mixtoAmounts.efectivo_usd)));
+    const pmBs = Math.max(0, round2(numVe(mixtoAmounts.pago_movil)));
+    const zelleUsd = Math.max(0, round2(numVe(mixtoAmounts.zelle)));
+    const bsCash = Math.max(0, round2(numVe(mixtoAmounts.efectivo_bs)));
+    const puntoBs = Math.max(0, round2(numVe(mixtoAmounts.punto)));
 
     const pmUsd = rate > 0 && pmBs > 0 ? round2(pmBs / rate) : 0;
     const bsCashUsd = rate > 0 && bsCash > 0 ? round2(bsCash / rate) : 0;
@@ -408,15 +604,110 @@ export default function PosView({ onGoInventory }) {
       const created = await addCustomer({
         name: newCustName.trim(),
         phone: newCustPhone.trim(),
+        cedula: newCustCedula.trim(),
       });
       if (created?.id) {
         setCustomerId(created.id);
       }
       setNewCustName('');
       setNewCustPhone('');
+      setNewCustCedula('');
       setNewCustOpen(false);
     } catch (err) {
       setErrorMsg(String(err?.message || 'No se pudo registrar el cliente.'));
+    }
+  };
+
+  const handlePosProofFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const nextPreview =
+      typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(file)
+        : '';
+    setProofPreview((prev) => {
+      if (prev) {
+        try {
+          URL.revokeObjectURL(prev);
+        } catch {
+          /* noop */
+        }
+      }
+      return nextPreview;
+    });
+
+    setProofLoading(true);
+    setProofPill({ tone: 'neutral', pillText: 'Leyendo capture...', detailText: '' });
+
+    const expectedBs =
+      paymentMethod === 'mixto' && numVe(mixtoAmounts.pago_movil) > 0
+        ? round2(numVe(mixtoAmounts.pago_movil))
+        : totalBs;
+
+    let sha256Hash = '';
+    try {
+      sha256Hash = await computeFileSha256(file);
+    } catch {
+      sha256Hash = '';
+    }
+    setProofHash(sha256Hash);
+
+    let ocrRes = null;
+    try {
+      ocrRes = await verifyPaymentProofClient({
+        file,
+        expectedBs: expectedBs > 0 ? expectedBs : undefined,
+        pbToken: pb?.authStore?.token || '',
+      });
+      if (!sha256Hash && ocrRes?.sha256Hash) {
+        sha256Hash = ocrRes.sha256Hash;
+        setProofHash(sha256Hash);
+      }
+    } catch {
+      ocrRes = null;
+    }
+
+    const detectedRef = String(
+      ocrRes?.referenceNumber ?? ocrRes?.reference ?? ocrRes?.ref ?? '',
+    ).trim();
+    if (detectedRef && !reference.trim()) {
+      setReference(detectedRef);
+    }
+
+    setProofMeta(
+      ocrRes
+        ? {
+            status: ocrRes.status || 'manual_review',
+            bank: ocrRes.bank || null,
+            amountBs: ocrRes.amountBs ?? null,
+            referenceNumber: detectedRef || null,
+          }
+        : null,
+    );
+
+    const dupCheck =
+      typeof findDuplicateProof === 'function'
+        ? findDuplicateProof({
+            sha256Hash,
+            reference: detectedRef || reference.trim(),
+          })
+        : null;
+
+    setProofPill(buildOcrPillResult({ ocrRes, dupCheck, expectedBs, detectedRef }));
+    setProofLoading(false);
+  };
+
+  const handleClearCart = () => {
+    setCart([]);
+    clearPosProof();
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(POS_DRAFT_STORAGE_KEY);
+      }
+    } catch {
+      /* noop */
     }
   };
 
@@ -441,12 +732,12 @@ export default function PosView({ onGoInventory }) {
 
     const initialPaidUsd =
       paymentMethod === 'fiado'
-        ? Math.min(totalUsd, Math.max(0, round2(Number(fiadoAbonoUsd || 0))))
+        ? Math.min(totalUsd, Math.max(0, round2(numVe(fiadoAbonoUsd))))
         : totalUsd;
 
     const usesPagoMovil =
       paymentMethod === 'pago_movil' ||
-      (paymentMethod === 'mixto' && Number(mixtoAmounts.pago_movil || 0) > 0);
+      (paymentMethod === 'mixto' && numVe(mixtoAmounts.pago_movil) > 0);
 
     setSubmitting(true);
     try {
@@ -470,6 +761,8 @@ export default function PosView({ onGoInventory }) {
         ...(usesPagoMovil && selectedPmAccount?.label
           ? { pagoMovilAccountLabel: selectedPmAccount.label }
           : {}),
+        ...(usesPagoMovil && proofHash ? { paymentProofHash: proofHash } : {}),
+        ...(usesPagoMovil && proofMeta ? { paymentProofMeta: proofMeta } : {}),
         paymentSplits,
         paymentRef: reference.trim(),
         receivedUsd: finalReceivedUsd,
@@ -487,7 +780,15 @@ export default function PosView({ onGoInventory }) {
       setReceivedInput('');
       setFiadoAbonoUsd('');
       setSaleNote('');
+      clearPosProof();
       setMobileCartOpen(false);
+      try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+          window.localStorage.removeItem(POS_DRAFT_STORAGE_KEY);
+        }
+      } catch {
+        /* noop */
+      }
       setLastSale({
         ...createdSale,
         receivedUsd: finalReceivedUsd,
@@ -514,7 +815,7 @@ export default function PosView({ onGoInventory }) {
           <button
             type="button"
             className="btn btn-ghost btn-xs"
-            onClick={() => setCart([])}
+            onClick={handleClearCart}
             style={{ color: 'var(--danger)' }}
           >
             <Trash2 size={13} />
@@ -712,6 +1013,13 @@ export default function PosView({ onGoInventory }) {
                 onChange={(e) => setNewCustName(e.target.value)}
                 required
               />
+              <input
+                type="text"
+                className="input input-sm mono"
+                placeholder="Cedula / RIF (opcional)"
+                value={newCustCedula}
+                onChange={(e) => setNewCustCedula(e.target.value)}
+              />
               <div style={{ display: 'flex', gap: 6 }}>
                 <input
                   type="tel"
@@ -761,9 +1069,8 @@ export default function PosView({ onGoInventory }) {
           <div>
             <label className="field-label">Descuento ($)</label>
             <input
-              type="number"
-              min="0"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               className="input input-sm mono"
               placeholder="0.00"
               value={discountUsd}
@@ -798,31 +1105,76 @@ export default function PosView({ onGoInventory }) {
                 <Smartphone size={12} color="var(--accent)" />
                 <span>Cuentas Pago Movil para el cliente</span>
               </div>
-              {activePagoMovilAccounts.map((acc) => (
-                <div
-                  key={acc.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    fontSize: 11.5,
-                  }}
-                >
-                  <div className="mono" style={{ minWidth: 0 }}>
-                    <strong>{acc.label}:</strong> {acc.phone} · CI {acc.cedula} · {acc.bank}
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-outline btn-xs"
-                    onClick={() => handleCopyPagoMovil(acc)}
-                    style={{ flexShrink: 0 }}
+              {activePagoMovilAccounts.map((acc) => {
+                const bankKey = `${acc.id}_bank`;
+                const phoneKey = `${acc.id}_phone`;
+                const cedulaKey = `${acc.id}_ci`;
+                return (
+                  <div
+                    key={acc.id}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      fontSize: 11.5,
+                    }}
                   >
-                    {copiedPmId === acc.id ? <Check size={11} color="var(--success)" /> : <Copy size={11} />}
-                    <span>{copiedPmId === acc.id ? 'Copiado' : 'Copiar'}</span>
-                  </button>
-                </div>
-              ))}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                      }}
+                    >
+                      <div className="mono" style={{ minWidth: 0 }}>
+                        <strong>{acc.label}:</strong> {acc.phone} · CI {acc.cedula} · {acc.bank}
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-xs"
+                        onClick={() => handleCopyPagoMovil(acc)}
+                        style={{ flexShrink: 0 }}
+                      >
+                        {copiedPmId === acc.id ? <Check size={11} color="var(--success)" /> : <Copy size={11} />}
+                        <span>{copiedPmId === acc.id ? 'Copiado' : 'Copiar'}</span>
+                      </button>
+                    </div>
+                    <div className="pm-copy-chips">
+                      {acc.bank && (
+                        <button
+                          type="button"
+                          className={`pm-copy-chip ${copiedChipKey === bankKey ? 'copied' : ''}`}
+                          onClick={() => handleCopyPmChip(bankKey, acc.bank)}
+                        >
+                          {copiedChipKey === bankKey ? <Check size={10} /> : <Copy size={10} />}
+                          <span>Banco: {acc.bank}</span>
+                        </button>
+                      )}
+                      {acc.phone && (
+                        <button
+                          type="button"
+                          className={`pm-copy-chip ${copiedChipKey === phoneKey ? 'copied' : ''}`}
+                          onClick={() => handleCopyPmChip(phoneKey, acc.phone)}
+                        >
+                          {copiedChipKey === phoneKey ? <Check size={10} /> : <Copy size={10} />}
+                          <span>Tel: {acc.phone}</span>
+                        </button>
+                      )}
+                      {acc.cedula && (
+                        <button
+                          type="button"
+                          className={`pm-copy-chip ${copiedChipKey === cedulaKey ? 'copied' : ''}`}
+                          onClick={() => handleCopyPmChip(cedulaKey, acc.cedula)}
+                        >
+                          {copiedChipKey === cedulaKey ? <Check size={10} /> : <Copy size={10} />}
+                          <span>CI: {acc.cedula}</span>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
               <div
                 style={{
                   borderTop: '1px dashed var(--border)',
@@ -877,6 +1229,66 @@ export default function PosView({ onGoInventory }) {
           </div>
         )}
 
+        {(paymentMethod === 'pago_movil' || paymentMethod === 'mixto') && (
+          <div className="ocr-proof-box">
+            <div className="ocr-proof-header">
+              <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-secondary)' }}>
+                Capture de Pago Movil (opcional)
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <label
+                  className="btn btn-outline btn-xs"
+                  style={{ cursor: proofLoading ? 'wait' : 'pointer' }}
+                >
+                  <Camera size={12} />
+                  <span>{proofLoading ? 'Leyendo...' : 'Leer capture'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    style={{ display: 'none' }}
+                    disabled={proofLoading}
+                    onChange={handlePosProofFile}
+                  />
+                </label>
+                {(proofPill || proofHash) && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={clearPosProof}
+                    aria-label="Quitar capture"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+            {(proofPreview || proofPill) && (
+              <div className="ocr-proof-preview">
+                {proofPreview && (
+                  <img src={proofPreview} alt="Capture Pago Movil" className="ocr-proof-thumb" />
+                )}
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  {proofPill && (
+                    <span
+                      className={`ocr-status-pill ${proofPill.tone}`}
+                      style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}
+                      title={proofPill.pillText}
+                    >
+                      {proofPill.pillText}
+                    </span>
+                  )}
+                  {proofPill?.detailText && (
+                    <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }}>
+                      {proofPill.detailText}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {paymentMethod === 'mixto' && (
           <div className="splits-box">
             <div className="splits-box-header">
@@ -893,9 +1305,8 @@ export default function PosView({ onGoInventory }) {
                 </label>
                 <input
                   id="mixto-usd"
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   className="input input-sm mono"
                   placeholder="0.00"
                   value={mixtoAmounts.efectivo_usd}
@@ -911,9 +1322,8 @@ export default function PosView({ onGoInventory }) {
                 </label>
                 <input
                   id="mixto-zelle"
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   className="input input-sm mono"
                   placeholder="0.00"
                   value={mixtoAmounts.zelle}
@@ -929,9 +1339,8 @@ export default function PosView({ onGoInventory }) {
                 </label>
                 <input
                   id="mixto-pm"
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   className="input input-sm mono"
                   placeholder="0.00"
                   value={mixtoAmounts.pago_movil}
@@ -950,9 +1359,8 @@ export default function PosView({ onGoInventory }) {
                 </label>
                 <input
                   id="mixto-bs"
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   className="input input-sm mono"
                   placeholder="0.00"
                   value={mixtoAmounts.efectivo_bs}
@@ -971,9 +1379,8 @@ export default function PosView({ onGoInventory }) {
                 </label>
                 <input
                   id="mixto-punto"
-                  type="number"
-                  min="0"
-                  step="0.01"
+                  type="text"
+                  inputMode="decimal"
                   className="input input-sm mono"
                   placeholder="0.00"
                   value={mixtoAmounts.punto}
@@ -1038,9 +1445,8 @@ export default function PosView({ onGoInventory }) {
           <div>
             <label className="field-label">Abono inicial opcional ($)</label>
             <input
-              type="number"
-              min="0"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               className="input input-sm mono"
               placeholder="0.00"
               value={fiadoAbonoUsd}
@@ -1061,9 +1467,8 @@ export default function PosView({ onGoInventory }) {
               </button>
             </div>
             <input
-              type="number"
-              min="0"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               className="input input-sm mono"
               placeholder={`Ej. ${receivedCurrency === 'USD' ? totalUsd.toFixed(2) : totalBs.toFixed(2)}`}
               value={receivedInput}
@@ -1256,11 +1661,12 @@ export default function PosView({ onGoInventory }) {
                 const draft = priceDrafts[p.id];
                 const isLow = stock > 0 && stock <= minStock;
                 const isZero = stock <= 0;
+                const reservedCount = reservedUnitsByProduct[p.id] || 0;
 
                 return (
                   <article
                     key={p.id}
-                    className={`product-card ${isZero ? 'out-of-stock' : ''}`}
+                    className={`product-card ${isZero ? 'out-of-stock' : ''} ${reservedCount > 0 ? 'in-cart' : ''}`}
                   >
                     <div
                       className="product-thumb-wrap"
@@ -1280,6 +1686,10 @@ export default function PosView({ onGoInventory }) {
                         <div className="product-thumb-fallback">
                           <Package size={28} />
                         </div>
+                      )}
+
+                      {reservedCount > 0 && (
+                        <span className="pos-card-in-cart">En ticket: {reservedCount}</span>
                       )}
 
                       <span
@@ -1320,9 +1730,8 @@ export default function PosView({ onGoInventory }) {
                           </div>
                           <div style={{ display: 'grid', gridTemplateColumns: unitsPerBox > 1 ? '1fr 1fr' : '1fr', gap: 6 }}>
                             <input
-                              type="number"
-                              min="0"
-                              step="0.01"
+                              type="text"
+                              inputMode="decimal"
                               className="input input-sm mono"
                               placeholder="Precio Ud $"
                               value={draft.unit}
@@ -1335,9 +1744,8 @@ export default function PosView({ onGoInventory }) {
                             />
                             {unitsPerBox > 1 && (
                               <input
-                                type="number"
-                                min="0"
-                                step="0.01"
+                                type="text"
+                                inputMode="decimal"
                                 className="input input-sm mono"
                                 placeholder="Caja $"
                                 value={draft.box}
@@ -1419,29 +1827,44 @@ export default function PosView({ onGoInventory }) {
                               <span>Poner precio</span>
                             </button>
                           ) : (
-                            <div
-                              className={`product-actions-row ${unitsPerBox > 1 ? 'dual' : ''}`}
-                            >
-                              <button
-                                type="button"
-                                className="btn btn-dark btn-sm"
-                                onClick={() => addToCart(p, 'unidad')}
+                            <div className="stack-sm" style={{ gap: 6 }}>
+                              <div
+                                className={`product-actions-row ${unitsPerBox > 1 ? 'dual' : ''}`}
                               >
-                                <Plus size={14} />
-                                <span>Unidad</span>
-                              </button>
-                              {unitsPerBox > 1 && (
                                 <button
                                   type="button"
-                                  className="btn btn-soft-accent btn-sm"
-                                  onClick={() => addToCart(p, 'caja')}
+                                  className="btn btn-dark btn-sm"
+                                  onClick={() => addToCart(p, 'unidad', 1)}
                                 >
                                   <Plus size={14} />
-                                  <span>
-                                    Caja <span className="btn-box-count">(x{unitsPerBox})</span>
-                                  </span>
+                                  <span>Unidad</span>
                                 </button>
-                              )}
+                                {unitsPerBox > 1 && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-soft-accent btn-sm"
+                                    onClick={() => addToCart(p, 'caja', 1)}
+                                  >
+                                    <Plus size={14} />
+                                    <span>
+                                      Caja <span className="btn-box-count">(x{unitsPerBox})</span>
+                                    </span>
+                                  </button>
+                                )}
+                              </div>
+                              <div className="pos-quick-qty">
+                                {[2, 3, 5].map((q) => (
+                                  <button
+                                    key={q}
+                                    type="button"
+                                    className="pos-quick-btn"
+                                    onClick={() => addToCart(p, 'unidad', q)}
+                                    title={`Agregar ${q} unidades al ticket`}
+                                  >
+                                    +{q}
+                                  </button>
+                                ))}
+                              </div>
                             </div>
                           )}
                         </>

@@ -1,7 +1,18 @@
-import { useMemo, useState } from 'react';
-import { X, Copy, Check, Share2, Printer, Receipt } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  X,
+  Copy,
+  Check,
+  Share2,
+  Printer,
+  Receipt,
+  PackageCheck,
+  Image as ImageIcon,
+  AlertTriangle,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
 import { formatBs, formatUsd } from '../lib/rates.js';
+import { renderReceiptPngBlob, shareOrDownloadPng } from '../lib/receiptCanvas.js';
 
 const PAYMENT_LABELS = {
   efectivo_usd: 'Efectivo USD',
@@ -28,6 +39,16 @@ function sanitizePhoneForWa(phone) {
 export default function ReceiptModal({ sale, onClose }) {
   const { settings, customers, buildReceiptText } = useStore();
   const [copied, setCopied] = useState(false);
+  const [dispatchMode, setDispatchMode] = useState(false);
+  const [checkedItems, setCheckedItems] = useState({});
+  const [generatingPng, setGeneratingPng] = useState(false);
+  const [pngError, setPngError] = useState('');
+
+  useEffect(() => {
+    setDispatchMode(false);
+    setCheckedItems({});
+    setPngError('');
+  }, [sale?.id]);
 
   const customerObj = useMemo(() => {
     if (!sale || !Array.isArray(customers)) return null;
@@ -119,6 +140,40 @@ export default function ReceiptModal({ sale, onClose }) {
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  const handleExportPng = async () => {
+    if (!sale || generatingPng) return;
+    setPngError('');
+    setGeneratingPng(true);
+    try {
+      const blob = await renderReceiptPngBlob(sale, settings);
+      const folioClean = String(sale.folio || sale.code || sale.id || 'nota')
+        .replace(/[^a-zA-Z0-9_-]/g, '_');
+      await shareOrDownloadPng(
+        blob,
+        `nota-${folioClean}.png`,
+        `Nota ${sale.folio || sale.code || sale.id}`,
+        receiptText,
+      );
+    } catch (err) {
+      setPngError(String(err?.message || 'No se pudo generar la imagen PNG.'));
+    } finally {
+      setGeneratingPng(false);
+    }
+  };
+
+  const togglePackedItem = (rowKey) => {
+    setCheckedItems((prev) => ({
+      ...prev,
+      [rowKey]: !prev[rowKey],
+    }));
+  };
+
+  const packedCount = items.reduce((acc, item, idx) => {
+    const mode = item.mode === 'caja' ? 'caja' : 'unidad';
+    const rowKey = `${item.productId || idx}-${mode}-${idx}`;
+    return acc + (checkedItems[rowKey] ? 1 : 0);
+  }, 0);
+
   return (
     <div
       className="modal-backdrop"
@@ -132,17 +187,36 @@ export default function ReceiptModal({ sale, onClose }) {
             <Receipt size={18} color="var(--accent)" />
             <span>Nota de Entrega</span>
           </h3>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={onClose}
-            aria-label="Cerrar recibo"
-          >
-            <X size={16} />
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <button
+              type="button"
+              className={`btn btn-xs ${dispatchMode ? 'btn-primary' : 'btn-outline'}`}
+              aria-pressed={dispatchMode}
+              onClick={() => setDispatchMode((v) => !v)}
+            >
+              <PackageCheck size={13} />
+              <span>{dispatchMode ? 'Empacar: ON' : 'Despacho / Empacar'}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onClose}
+              aria-label="Cerrar recibo"
+            >
+              <X size={16} />
+            </button>
+          </div>
         </div>
 
         <div className="modal-body">
+          {pngError && (
+            <div className="alert alert-danger no-print" style={{ marginBottom: 10 }}>
+              <div className="alert-content">
+                <AlertTriangle size={15} />
+                <span>{pngError}</span>
+              </div>
+            </div>
+          )}
           <div className="receipt-paper receipt-printable">
             <div style={{ textAlign: 'center', marginBottom: 8 }}>
               <div style={{ fontWeight: 700, fontSize: 15, textTransform: 'uppercase' }}>
@@ -179,6 +253,26 @@ export default function ReceiptModal({ sale, onClose }) {
 
             <div className="receipt-divider" />
 
+            {dispatchMode && (
+              <div
+                className="receipt-row no-print"
+                style={{
+                  marginBottom: 6,
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  color:
+                    packedCount === items.length && items.length > 0
+                      ? 'var(--success)'
+                      : 'var(--accent-hover)',
+                }}
+              >
+                <span>Despacho / Empaque</span>
+                <span className="mono">
+                  {packedCount} / {items.length} listos
+                </span>
+              </div>
+            )}
+
             <div className="stack-sm" style={{ gap: 6 }}>
               {items.map((item, idx) => {
                 const qty = Number(item.qty ?? item.quantity ?? 1);
@@ -190,8 +284,39 @@ export default function ReceiptModal({ sale, onClose }) {
                     item.unitsDelta ??
                     (mode === 'caja' ? qty * Number(item.unidadesPorCaja || item.factorUnidades || 1) : qty),
                 );
+                const rowKey = `${item.productId || idx}-${mode}-${idx}`;
+                const isPacked = Boolean(checkedItems[rowKey]);
+
+                if (dispatchMode) {
+                  return (
+                    <label
+                      key={rowKey}
+                      className={`dispatch-row ${isPacked ? 'checked' : ''}`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isPacked}
+                        onChange={() => togglePackedItem(rowKey)}
+                      />
+                      <div className="dispatch-row-body" style={{ fontSize: 12 }}>
+                        <div className="receipt-row">
+                          <span className="dispatch-row-name">
+                            {item.productName || item.name || 'Producto'}
+                          </span>
+                          <span style={{ fontWeight: 700 }}>{formatUsd(lineTotal)}</span>
+                        </div>
+                        <div style={{ color: '#52525B', fontSize: 11 }}>
+                          {qty} {mode === 'caja' ? (qty === 1 ? 'caja' : 'cajas') : qty === 1 ? 'ud' : 'uds'} x{' '}
+                          {formatUsd(unitPrice)}
+                          {mode === 'caja' ? ` (${unitsTotal} uds)` : ''}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                }
+
                 return (
-                  <div key={`${item.productId || idx}-${mode}`} style={{ fontSize: 12 }}>
+                  <div key={rowKey} style={{ fontSize: 12 }}>
                     <div className="receipt-row" style={{ fontWeight: 700 }}>
                       <span>{item.productName || item.name || 'Producto'}</span>
                       <span>{formatUsd(lineTotal)}</span>
@@ -328,6 +453,16 @@ export default function ReceiptModal({ sale, onClose }) {
           <button type="button" className="btn btn-outline btn-sm" onClick={handleCopy}>
             {copied ? <Check size={14} color="var(--success)" /> : <Copy size={14} />}
             <span>{copied ? 'Copiado' : 'Copiar texto'}</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={handleExportPng}
+            disabled={generatingPng}
+          >
+            <ImageIcon size={14} />
+            <span>{generatingPng ? 'Generando...' : 'Imagen PNG'}</span>
           </button>
 
           <button type="button" className="btn btn-success btn-sm" onClick={handleWhatsApp}>

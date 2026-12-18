@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { Receipt, Search, X, AlertTriangle, Check } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
 import { formatBs, formatUsd } from '../lib/rates.js';
+import { matchesSearchQuery } from '../lib/search.js';
+import { can, ACTIONS } from '../lib/permissions.js';
 import ReceiptModal from '../components/ReceiptModal.jsx';
 
 const STATUS_FILTERS = [
@@ -38,20 +40,32 @@ function statusBadge(sale) {
 }
 
 export default function SalesHistoryView() {
-  const { sales = [], activeRate = 0, cancelSale } = useStore();
+  const { sales = [], activeRate = 0, cancelSale, role, isDemo } = useStore();
+  const canVoidSale = can(role, ACTIONS.SALE_VOID, { isDemo });
 
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [statusFilter, setStatusFilter] = useState('all');
   const [methodFilter, setMethodFilter] = useState('all');
 
   const [receiptSale, setReceiptSale] = useState(null);
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
+  const [cancelConfirmText, setCancelConfirmText] = useState('');
   const [cancelling, setCancelling] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
 
+  const cancelTargetFolio = String(cancelTarget?.folio || cancelTarget?.id || '')
+    .trim()
+    .toUpperCase();
+  const cleanCancelConfirm = String(cancelConfirmText || '').trim().toUpperCase();
+  const isCancelConfirmed =
+    Boolean(cancelTarget) &&
+    (cleanCancelConfirm === 'ANULAR' ||
+      (cancelTargetFolio && cleanCancelConfirm === cancelTargetFolio));
+
   const filteredSales = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const hasQuery = Boolean(String(deferredQuery || '').trim());
     return [...sales]
       .filter((s) => {
         if (!s) return false;
@@ -61,7 +75,7 @@ export default function SalesHistoryView() {
           return false;
         }
         if (methodFilter !== 'all' && s.paymentMethod !== methodFilter) return false;
-        if (!q) return true;
+        if (!hasQuery) return true;
 
         const itemsNames = (Array.isArray(s.items) ? s.items : [])
           .map((it) => it.productName || it.name)
@@ -70,38 +84,42 @@ export default function SalesHistoryView() {
           .map((sp) => sp?.accountLabel)
           .filter(Boolean)
           .join(' ');
-        const haystack = [
-          s.folio,
-          s.id,
-          s.customerName,
-          s.customerPhone,
-          s.paymentRef,
-          s.pagoMovilAccountLabel,
-          splitAccountLabels,
-          s.notes,
-          itemsNames,
-        ]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        return haystack.includes(q);
+        return matchesSearchQuery(
+          [
+            s.folio,
+            s.id,
+            s.customerName,
+            s.customerPhone,
+            s.paymentRef,
+            s.pagoMovilAccountLabel,
+            splitAccountLabels,
+            s.notes,
+            itemsNames,
+          ],
+          deferredQuery,
+        );
       })
       .sort((a, b) =>
         String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
       );
-  }, [sales, query, statusFilter, methodFilter]);
+  }, [sales, deferredQuery, statusFilter, methodFilter]);
+
+  const closeCancelModal = () => {
+    setCancelTarget(null);
+    setCancelReason('');
+    setCancelConfirmText('');
+  };
 
   const handleConfirmCancel = async (e) => {
     e.preventDefault();
-    if (!cancelTarget) return;
+    if (!cancelTarget || !canVoidSale || !isCancelConfirmed) return;
     setCancelling(true);
     try {
       await cancelSale(cancelTarget.id, cancelReason.trim());
       setStatusMsg(
         `Venta ${cancelTarget.folio || cancelTarget.id} anulada y stock restaurado.`,
       );
-      setCancelTarget(null);
-      setCancelReason('');
+      closeCancelModal();
     } finally {
       setCancelling(false);
     }
@@ -305,13 +323,14 @@ export default function SalesHistoryView() {
                           <span>Recibo</span>
                         </button>
 
-                        {!isVoided && (
+                        {!isVoided && canVoidSale && (
                           <button
                             type="button"
                             className="btn btn-soft-danger btn-xs"
                             onClick={() => {
                               setCancelTarget(s);
                               setCancelReason('');
+                              setCancelConfirmText('');
                             }}
                           >
                             Anular
@@ -331,11 +350,11 @@ export default function SalesHistoryView() {
       {receiptSale && <ReceiptModal sale={receiptSale} onClose={() => setReceiptSale(null)} />}
 
       {/* Cancel Sale Modal */}
-      {cancelTarget && (
+      {cancelTarget && canVoidSale && (
         <div
           className="modal-backdrop"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setCancelTarget(null);
+            if (e.target === e.currentTarget) closeCancelModal();
           }}
         >
           <div className="modal-panel" style={{ maxWidth: 440 }}>
@@ -347,7 +366,7 @@ export default function SalesHistoryView() {
               <button
                 type="button"
                 className="icon-btn"
-                onClick={() => setCancelTarget(null)}
+                onClick={closeCancelModal}
                 aria-label="Cerrar"
               >
                 <X size={16} />
@@ -377,15 +396,34 @@ export default function SalesHistoryView() {
                 />
               </div>
 
+              <div>
+                <label className="field-label">
+                  Escribe <strong className="mono">ANULAR</strong> o{' '}
+                  <strong className="mono">{cancelTarget.folio || cancelTarget.id}</strong> para habilitar
+                </label>
+                <input
+                  type="text"
+                  className="input mono"
+                  placeholder={`ANULAR o ${cancelTarget.folio || cancelTarget.id}`}
+                  value={cancelConfirmText}
+                  onChange={(e) => setCancelConfirmText(e.target.value)}
+                  autoComplete="off"
+                />
+              </div>
+
               <div className="modal-footer" style={{ margin: '0 -18px -16px' }}>
                 <button
                   type="button"
                   className="btn btn-outline"
-                  onClick={() => setCancelTarget(null)}
+                  onClick={closeCancelModal}
                 >
                   Volver
                 </button>
-                <button type="submit" className="btn btn-danger" disabled={cancelling}>
+                <button
+                  type="submit"
+                  className="btn btn-danger"
+                  disabled={cancelling || !isCancelConfirmed}
+                >
                   <span>{cancelling ? 'Anulando...' : 'Confirmar anulacion'}</span>
                 </button>
               </div>

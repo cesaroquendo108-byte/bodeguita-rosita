@@ -1,12 +1,33 @@
-import { round2, usdToBs } from './rates.js';
+import { round2, usdToBs, currentCaracasDate } from './rates.js';
 import { computeCashDrawerBreakdown } from './analytics.js';
+
+export function sanitizeExcelCell(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'number') return Number.isFinite(val) ? val : '';
+  if (typeof val === 'boolean') return val;
+
+  const str = String(val);
+  if (!str) return '';
+
+  const trimmed = str.trim();
+  const startsDangerous = /^[=+\-@\t\r]/.test(str) || /^[=+\-@\t\r]/.test(trimmed);
+  const isPureNumber =
+    trimmed.length > 0 &&
+    /^[+-]?\d+(\.\d+)?$/.test(trimmed) &&
+    Number.isFinite(Number(trimmed));
+
+  if (startsDangerous && !isPureNumber) {
+    return `'${str}`;
+  }
+  return str;
+}
 
 function sanitizeSheetName(name) {
   return String(name || 'Hoja').replace(/[\\/*?:\[\]]/g, '').trim().slice(0, 31) || 'Hoja';
 }
 
 function todayStamp() {
-  return new Date().toISOString().slice(0, 10);
+  return currentCaracasDate();
 }
 
 function formatDateCell(val) {
@@ -127,16 +148,16 @@ export async function exportCatalogExcel(products = [], settings = {}) {
     categoryTotals.set(cat, catEntry);
 
     const row = {
-      ID: p?.id || '',
+      ID: sanitizeExcelCell(p?.id || ''),
       'Foto #': p?.indexFoto ?? '',
-      SKU: p?.sku || '',
-      Producto: p?.name || '',
-      Marca: p?.brand || '',
-      Categoría: cat,
-      Empaque: p?.cantidadCajaTexto || '',
+      SKU: sanitizeExcelCell(p?.sku || ''),
+      Producto: sanitizeExcelCell(p?.name || ''),
+      Marca: sanitizeExcelCell(p?.brand || ''),
+      Categoría: sanitizeExcelCell(cat),
+      Empaque: sanitizeExcelCell(p?.cantidadCajaTexto || ''),
       'Unid/Caja': unidadesPorCaja,
       'Tiros/Unid': p?.tirosPorUnidad ?? '',
-      Calibre: p?.calibre || '',
+      Calibre: sanitizeExcelCell(p?.calibre || ''),
       'Stock (Unid)': stockUnidades,
       'Cajas Equiv.': round2(stockUnidades / unidadesPorCaja),
       'Stock Mínimo': stockMinimo,
@@ -150,9 +171,9 @@ export async function exportCatalogExcel(products = [], settings = {}) {
       'Valor Costo ($)': valorCostoUsd,
       'Valor Venta ($)': valorVentaUsd,
       'Valor Venta (Bs.)': rate > 0 ? usdToBs(valorVentaUsd, rate) : '',
-      Confianza: p?.confianza || '',
+      Confianza: sanitizeExcelCell(p?.confianza || ''),
       Activo: p?.activo === false ? 'No' : 'Sí',
-      'Notas Empaque': p?.notasEmpaque || '',
+      'Notas Empaque': sanitizeExcelCell(p?.notasEmpaque || ''),
     };
 
     if (stockUnidades <= stockMinimo) {
@@ -171,7 +192,7 @@ export async function exportCatalogExcel(products = [], settings = {}) {
     'Valor Venta (Bs.)',
   ];
   const summaryRows = Array.from(categoryTotals.values()).map((c) => ({
-    Categoría: c.category,
+    Categoría: sanitizeExcelCell(c.category),
     Productos: c.products,
     'Unidades Totales': c.units,
     'Alertas Stock': c.lowCount,
@@ -388,7 +409,7 @@ export function buildSalesExportData(sales = [], expenses = [], settings = {}) {
 
   const summaryCols = ['Indicador', 'Valor'];
   const summaryRows = [
-    { Indicador: 'Negocio', Valor: resolveBusinessName(settings) },
+    { Indicador: 'Negocio', Valor: sanitizeExcelCell(resolveBusinessName(settings)) },
     { Indicador: 'Fecha de exportación', Valor: todayStamp() },
     { Indicador: 'Tasa BCV de referencia (Bs./$)', Valor: rate || 'No definida' },
     { Indicador: 'Total operaciones de venta', Valor: activeSales.length },
@@ -401,9 +422,9 @@ export function buildSalesExportData(sales = [], expenses = [], settings = {}) {
     { Indicador: 'Total cobrado Pago Movil ($)', Valor: pmMethodTotal.usd },
     { Indicador: 'Total cobrado Pago Movil (Bs.)', Valor: pmMethodTotal.bs },
     ...drawer.pagoMovilAccounts.flatMap((acc) => [
-      { Indicador: `Pago Movil - ${acc.label} ($)`, Valor: acc.usd },
-      { Indicador: `Pago Movil - ${acc.label} (Bs.)`, Valor: acc.bs },
-      { Indicador: `Pago Movil - ${acc.label} (Ops)`, Valor: acc.count },
+      { Indicador: sanitizeExcelCell(`Pago Movil - ${acc.label} ($)`), Valor: acc.usd },
+      { Indicador: sanitizeExcelCell(`Pago Movil - ${acc.label} (Bs.)`), Valor: acc.bs },
+      { Indicador: sanitizeExcelCell(`Pago Movil - ${acc.label} (Ops)`), Valor: acc.count },
     ]),
     { Indicador: 'Total gastos registrados', Valor: normExpenses.length },
     { Indicador: 'Total gastos ($)', Valor: totalExpensesUsd },
@@ -430,21 +451,21 @@ export function buildSalesExportData(sales = [], expenses = [], settings = {}) {
     'Notas',
   ];
   const salesRows = normSales.map((s) => ({
-    ID: s.id,
+    ID: sanitizeExcelCell(s.id),
     Fecha: s.date,
-    Cliente: s.customer,
-    Teléfono: s.phone,
-    Estado: s.status,
-    'Método Pago': s.method,
-    'Cuenta Pago Movil': s.pagoMovilAccount,
-    Moneda: s.currency,
+    Cliente: sanitizeExcelCell(s.customer),
+    Teléfono: sanitizeExcelCell(s.phone),
+    Estado: sanitizeExcelCell(s.status),
+    'Método Pago': sanitizeExcelCell(s.method),
+    'Cuenta Pago Movil': sanitizeExcelCell(s.pagoMovilAccount),
+    Moneda: sanitizeExcelCell(s.currency),
     'Cant. Ítems': s.items.reduce((acc, it) => acc + (Number(it?.qty ?? it?.quantity ?? 1) || 1), 0),
     'Tasa BCV': s.rate || '',
     'Total ($)': s.totalUsd,
     'Total (Bs.)': s.totalBs,
     'Abonado ($)': s.paidUsd,
     'Pendiente ($)': s.pendingUsd,
-    Notas: s.notes,
+    Notas: sanitizeExcelCell(s.notes),
   }));
 
   const detailCols = [
@@ -465,11 +486,11 @@ export function buildSalesExportData(sales = [], expenses = [], settings = {}) {
       const unitPrice = round2(item?.unitPriceUsd ?? item?.priceUsd ?? 0);
       const subtotalUsd = round2(item?.subtotalUsd ?? qty * unitPrice);
       detailRows.push({
-        'ID Venta': s.id,
+        'ID Venta': sanitizeExcelCell(s.id),
         Fecha: s.date,
-        Cliente: s.customer,
-        Producto: item?.name || item?.productName || '',
-        'Modo Venta': item?.mode || item?.unitType || 'Unidad',
+        Cliente: sanitizeExcelCell(s.customer),
+        Producto: sanitizeExcelCell(item?.name || item?.productName || ''),
+        'Modo Venta': sanitizeExcelCell(item?.mode || item?.unitType || 'Unidad'),
         Cantidad: qty,
         'Precio Unit. ($)': unitPrice,
         'Subtotal ($)': subtotalUsd,
@@ -492,15 +513,15 @@ export function buildSalesExportData(sales = [], expenses = [], settings = {}) {
     'Notas',
   ];
   const expenseRows = normExpenses.map((e) => ({
-    ID: e.id,
+    ID: sanitizeExcelCell(e.id),
     Fecha: e.date,
-    Categoría: e.category,
-    Concepto: e.concept,
-    'Método Pago': e.method,
-    Moneda: e.currency,
+    Categoría: sanitizeExcelCell(e.category),
+    Concepto: sanitizeExcelCell(e.concept),
+    'Método Pago': sanitizeExcelCell(e.method),
+    Moneda: sanitizeExcelCell(e.currency),
     'Monto ($)': e.amountUsd,
     'Monto (Bs.)': e.amountBs,
-    Notas: e.notes,
+    Notas: sanitizeExcelCell(e.notes),
   }));
 
   return {

@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useMemo, useState } from 'react';
 import { Wallet, Plus, Trash2, Search, X, Check, AlertTriangle, ArrowUpDown } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs, formatUsd, round2 } from '../lib/rates.js';
+import { formatBs, formatUsd, round2, parseVeNumber } from '../lib/rates.js';
+import { matchesSearchQuery } from '../lib/search.js';
+import { can, ACTIONS } from '../lib/permissions.js';
 
 const EXPENSE_CATEGORIES = ['Mercancia', 'Alquiler', 'Flete', 'Personal', 'Servicios', 'Otro'];
 
@@ -15,8 +17,15 @@ const EXPENSE_METHODS = [
 
 const METHOD_LABELS = Object.fromEntries(EXPENSE_METHODS.map((m) => [m.id, m.label]));
 
+function numVe(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const parsed = parseVeNumber(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export default function ExpensesView() {
-  const { expenses = [], activeRate = 0, addExpense, deleteExpense } = useStore();
+  const { expenses = [], activeRate = 0, addExpense, deleteExpense, role, isDemo } = useStore();
+  const canDeleteExpense = can(role, ACTIONS.EXPENSE_DELETE, { isDemo });
 
   const [concept, setConcept] = useState('');
   const [category, setCategory] = useState('Mercancia');
@@ -30,9 +39,10 @@ export default function ExpensesView() {
 
   const [filterCat, setFilterCat] = useState('Todas');
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
 
   const previewConverted = useMemo(() => {
-    const val = Number(amountInput || 0);
+    const val = numVe(amountInput);
     if (!Number.isFinite(val) || val <= 0 || activeRate <= 0) return null;
     if (currency === 'USD') {
       return { usd: round2(val), bs: round2(val * activeRate) };
@@ -41,21 +51,21 @@ export default function ExpensesView() {
   }, [amountInput, currency, activeRate]);
 
   const sortedExpenses = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const hasQuery = Boolean(String(deferredQuery || '').trim());
     return [...expenses]
       .filter((e) => {
+        if (!e) return false;
         if (filterCat !== 'Todas' && e.category !== filterCat) return false;
-        if (!q) return true;
-        const haystack = [e.concept, e.category, e.notes, METHOD_LABELS[e.method]]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase();
-        return haystack.includes(q);
+        if (!hasQuery) return true;
+        return matchesSearchQuery(
+          [e.concept, e.category, e.notes, METHOD_LABELS[e.method]],
+          deferredQuery,
+        );
       })
       .sort((a, b) =>
         String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
       );
-  }, [expenses, filterCat, query]);
+  }, [expenses, filterCat, deferredQuery]);
 
   const totals = useMemo(() => {
     const now = new Date();
@@ -92,7 +102,7 @@ export default function ExpensesView() {
   const handleCreate = async (e) => {
     e.preventDefault();
     setErrorMsg('');
-    const amt = Number(amountInput || 0);
+    const amt = numVe(amountInput);
     if (!concept.trim()) {
       setErrorMsg('Describe brevemente el concepto del gasto.');
       return;
@@ -127,6 +137,7 @@ export default function ExpensesView() {
   };
 
   const handleDelete = async (expense) => {
+    if (!canDeleteExpense) return;
     if (!window.confirm(`Eliminar gasto "${expense.concept}" (${formatUsd(expense.amountUsd)})?`)) {
       return;
     }
@@ -259,9 +270,8 @@ export default function ExpensesView() {
               </button>
             </div>
             <input
-              type="number"
-              min="0.01"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               className="input mono"
               placeholder={currency === 'USD' ? '0.00 USD' : '0.00 Bs'}
               value={amountInput}
@@ -368,7 +378,7 @@ export default function ExpensesView() {
                 <th>Metodo</th>
                 <th style={{ textAlign: 'right' }}>Monto USD</th>
                 <th style={{ textAlign: 'right' }}>Monto Bs</th>
-                <th style={{ width: 64 }} />
+                {canDeleteExpense && <th style={{ width: 64 }} />}
               </tr>
             </thead>
             <tbody>
@@ -404,17 +414,19 @@ export default function ExpensesView() {
                     <td className="mono" style={{ textAlign: 'right', color: 'var(--ink-secondary)' }}>
                       {formatBs(Number(e.amountBs || Number(e.amountUsd || 0) * activeRate))}
                     </td>
-                    <td style={{ textAlign: 'right' }}>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 30, height: 30, color: 'var(--danger)' }}
-                        onClick={() => handleDelete(e)}
-                        title="Eliminar gasto"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </td>
+                    {canDeleteExpense && (
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 30, height: 30, color: 'var(--danger)' }}
+                          onClick={() => handleDelete(e)}
+                          title="Eliminar gasto"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 );
               })}

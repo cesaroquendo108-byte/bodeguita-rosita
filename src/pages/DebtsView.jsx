@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   Users,
   Search,
@@ -10,9 +10,58 @@ import {
   Check,
   AlertTriangle,
   Clock,
+  Camera,
 } from 'lucide-react';
+import pb from '../lib/pocketbase.js';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs, formatUsd, round2 } from '../lib/rates.js';
+import { formatBs, formatUsd, round2, parseVeNumber } from '../lib/rates.js';
+import { matchesSearchQuery } from '../lib/search.js';
+import { computeFileSha256, verifyPaymentProofClient } from '../lib/paymentProof.js';
+
+function numVe(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const parsed = parseVeNumber(value, 0);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function buildOcrPillResult({ ocrRes, dupCheck, expectedBs, detectedRef }) {
+  if (dupCheck?.duplicateSha || dupCheck?.duplicateRef) {
+    const folioTag = dupCheck.matchedFolio ? ` (${dupCheck.matchedFolio})` : '';
+    return {
+      tone: 'danger',
+      pillText: dupCheck.duplicateSha ? `Imagen ya usada${folioTag}` : `Ref duplicada${folioTag}`,
+      detailText: 'Este comprobante o referencia ya aparece en otra operacion.',
+    };
+  }
+  if (ocrRes?.status === 'verified') {
+    const parts = [
+      'Verificado',
+      detectedRef ? `Ref ${detectedRef}` : '',
+      ocrRes.amountBs ? formatBs(ocrRes.amountBs) : '',
+    ].filter(Boolean);
+    return {
+      tone: 'verified',
+      pillText: parts.join(' · '),
+      detailText: ocrRes.bank ? `Banco: ${ocrRes.bank}` : '',
+    };
+  }
+  if (ocrRes?.status === 'amount_mismatch') {
+    return {
+      tone: 'warning',
+      pillText: ocrRes.amountBs ? `Monto distinto: ${formatBs(ocrRes.amountBs)}` : 'Monto no coincide',
+      detailText: expectedBs > 0 ? `Esperado aprox.: ${formatBs(expectedBs)}` : '',
+    };
+  }
+  const reason =
+    Array.isArray(ocrRes?.suspicionReasons) && ocrRes.suspicionReasons.length > 0
+      ? ocrRes.suspicionReasons[0]
+      : ocrRes?.error || '';
+  return {
+    tone: 'neutral',
+    pillText: ocrRes?.ok === false ? 'OCR no disponible - manual' : 'Revisar manualmente',
+    detailText: reason,
+  };
+}
 
 const ABONO_METHODS = [
   { id: 'efectivo_usd', label: 'Efectivo USD' },
@@ -41,9 +90,11 @@ export default function DebtsView() {
     settings = {},
     registerDebtPayment,
     buildDebtReminderText,
+    findDuplicateProof,
   } = useStore();
 
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [copiedKey, setCopiedKey] = useState(null);
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -56,8 +107,40 @@ export default function DebtsView() {
   const [abonoAccountId, setAbonoAccountId] = useState('');
   const [abonoRef, setAbonoRef] = useState('');
   const [abonoNotes, setAbonoNotes] = useState('');
+  const [abonoProofHash, setAbonoProofHash] = useState('');
+  const [abonoProofPreview, setAbonoProofPreview] = useState('');
+  const [abonoProofLoading, setAbonoProofLoading] = useState(false);
+  const [abonoProofPill, setAbonoProofPill] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [modalError, setModalError] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (abonoProofPreview) {
+        try {
+          URL.revokeObjectURL(abonoProofPreview);
+        } catch {
+          /* noop */
+        }
+      }
+    };
+  }, [abonoProofPreview]);
+
+  const clearAbonoProof = () => {
+    setAbonoProofHash('');
+    setAbonoProofLoading(false);
+    setAbonoProofPill(null);
+    setAbonoProofPreview((prev) => {
+      if (prev) {
+        try {
+          URL.revokeObjectURL(prev);
+        } catch {
+          /* noop */
+        }
+      }
+      return '';
+    });
+  };
 
   const activePagoMovilAccounts = useMemo(() => {
     const list = Array.isArray(settings?.pagoMovilAccounts) ? settings.pagoMovilAccounts : [];
@@ -73,17 +156,15 @@ export default function DebtsView() {
   }, [activePagoMovilAccounts, abonoAccountId]);
 
   const filteredGroups = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return openDebtsByCustomer;
+    if (!String(deferredQuery || '').trim()) return openDebtsByCustomer;
     return openDebtsByCustomer.filter((grp) => {
       const salesFolios = (grp.sales || []).map((s) => s.folio || s.id).join(' ');
-      const haystack = [grp.customerName, grp.customerPhone, salesFolios]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(q);
+      return matchesSearchQuery(
+        [grp.customerName, grp.customerPhone, grp.customerCedula, salesFolios],
+        deferredQuery,
+      );
     });
-  }, [openDebtsByCustomer, query]);
+  }, [openDebtsByCustomer, deferredQuery]);
 
   const totals = useMemo(() => {
     const totalUsd = round2(
@@ -111,7 +192,87 @@ export default function DebtsView() {
     setAbonoAccountId(activePagoMovilAccounts[0]?.id || '');
     setAbonoRef('');
     setAbonoNotes('');
+    clearAbonoProof();
     setModalError('');
+  };
+
+  const closePaymentModal = () => {
+    clearAbonoProof();
+    setActiveGroup(null);
+  };
+
+  const handleAbonoProofFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const nextPreview = typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+      ? URL.createObjectURL(file)
+      : '';
+    setAbonoProofPreview((prev) => {
+      if (prev) {
+        try {
+          URL.revokeObjectURL(prev);
+        } catch {
+          /* noop */
+        }
+      }
+      return nextPreview;
+    });
+
+    setAbonoProofLoading(true);
+    setAbonoProofPill({ tone: 'neutral', pillText: 'Leyendo capture...', detailText: '' });
+
+    const amtNum = numVe(abonoAmount);
+    const expectedBs =
+      abonoCurrency === 'BS'
+        ? round2(amtNum)
+        : activeRate > 0 && amtNum > 0
+          ? round2(amtNum * activeRate)
+          : 0;
+
+    let sha256Hash = '';
+    try {
+      sha256Hash = await computeFileSha256(file);
+    } catch {
+      sha256Hash = '';
+    }
+    setAbonoProofHash(sha256Hash);
+
+    let ocrRes = null;
+    try {
+      ocrRes = await verifyPaymentProofClient({
+        file,
+        expectedBs: expectedBs > 0 ? expectedBs : undefined,
+        pbToken: pb?.authStore?.token || '',
+      });
+      if (!sha256Hash && ocrRes?.sha256Hash) {
+        sha256Hash = ocrRes.sha256Hash;
+        setAbonoProofHash(sha256Hash);
+      }
+    } catch {
+      ocrRes = null;
+    }
+
+    const detectedRef = String(
+      ocrRes?.referenceNumber ?? ocrRes?.reference ?? ocrRes?.ref ?? '',
+    ).trim();
+    if (detectedRef && !abonoRef.trim()) {
+      setAbonoRef(detectedRef);
+    }
+
+    const dupCheck =
+      typeof findDuplicateProof === 'function'
+        ? findDuplicateProof({
+            sha256Hash,
+            reference: detectedRef || abonoRef.trim(),
+          })
+        : null;
+
+    setAbonoProofPill(
+      buildOcrPillResult({ ocrRes, dupCheck, expectedBs, detectedRef }),
+    );
+    setAbonoProofLoading(false);
   };
 
   const handleConfirmAbono = async (e) => {
@@ -119,7 +280,7 @@ export default function DebtsView() {
     if (!activeGroup) return;
     setModalError('');
 
-    const rawAmt = Number(abonoAmount || 0);
+    const rawAmt = numVe(abonoAmount);
     if (!Number.isFinite(rawAmt) || rawAmt <= 0) {
       setModalError('Ingresa un monto mayor a cero.');
       return;
@@ -149,6 +310,10 @@ export default function DebtsView() {
               accountLabel: selectedAbonoAccount.label,
             }
           : {};
+      const proofPayload =
+        abonoMethod === 'pago_movil' && abonoProofHash
+          ? { proofHash: abonoProofHash }
+          : {};
 
       if (targetSaleId !== 'all') {
         await registerDebtPayment(targetSaleId, {
@@ -157,6 +322,7 @@ export default function DebtsView() {
           ref: abonoRef.trim(),
           notes: abonoNotes.trim(),
           ...accountPayload,
+          ...proofPayload,
         });
       } else {
         let remaining = usdAmount;
@@ -171,6 +337,7 @@ export default function DebtsView() {
             ref: abonoRef.trim(),
             notes: abonoNotes.trim() || 'Abono consolidado',
             ...accountPayload,
+            ...proofPayload,
           });
           remaining = round2(remaining - payHere);
         }
@@ -179,7 +346,7 @@ export default function DebtsView() {
       setStatusMsg(
         `Abono de ${formatUsd(usdAmount)} registrado para ${activeGroup.customerName}.`,
       );
-      setActiveGroup(null);
+      closePaymentModal();
     } catch (err) {
       setModalError(String(err?.message || 'No se pudo registrar el abono.'));
     } finally {
@@ -430,7 +597,7 @@ export default function DebtsView() {
         <div
           className="modal-backdrop"
           onClick={(e) => {
-            if (e.target === e.currentTarget) setActiveGroup(null);
+            if (e.target === e.currentTarget) closePaymentModal();
           }}
         >
           <div className="modal-panel" style={{ maxWidth: 460 }}>
@@ -442,7 +609,7 @@ export default function DebtsView() {
               <button
                 type="button"
                 className="icon-btn"
-                onClick={() => setActiveGroup(null)}
+                onClick={closePaymentModal}
                 aria-label="Cerrar"
               >
                 <X size={16} />
@@ -493,7 +660,7 @@ export default function DebtsView() {
                     </option>
                     {(activeGroup.sales || []).map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.folio || s.id} — Saldo {formatUsd(Number(s.balanceDueUsd || 0))}
+                        {s.folio || s.id} - Saldo {formatUsd(Number(s.balanceDueUsd || 0))}
                       </option>
                     ))}
                   </select>
@@ -511,13 +678,13 @@ export default function DebtsView() {
                       className="btn btn-ghost btn-xs mono"
                       onClick={() => {
                         if (abonoCurrency === 'USD') {
-                          const usd = Number(abonoAmount || 0);
+                          const usd = numVe(abonoAmount);
                           setAbonoCurrency('BS');
                           if (usd > 0 && activeRate > 0) {
                             setAbonoAmount(String(round2(usd * activeRate)));
                           }
                         } else {
-                          const bs = Number(abonoAmount || 0);
+                          const bs = numVe(abonoAmount);
                           setAbonoCurrency('USD');
                           if (bs > 0 && activeRate > 0) {
                             setAbonoAmount(String(round2(bs / activeRate)));
@@ -529,19 +696,18 @@ export default function DebtsView() {
                     </button>
                   </div>
                   <input
-                    type="number"
-                    min="0.01"
-                    step="0.01"
+                    type="text"
+                    inputMode="decimal"
                     className="input mono"
                     value={abonoAmount}
                     onChange={(e) => setAbonoAmount(e.target.value)}
                     required
                   />
-                  {Number(abonoAmount || 0) > 0 && activeRate > 0 && (
+                  {numVe(abonoAmount) > 0 && activeRate > 0 && (
                     <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 4 }}>
                       {abonoCurrency === 'USD'
-                        ? `Equivale a ${formatBs(round2(Number(abonoAmount) * activeRate))}`
-                        : `Equivale a ${formatUsd(round2(Number(abonoAmount) / activeRate))}`}
+                        ? `Equivale a ${formatBs(round2(numVe(abonoAmount) * activeRate))}`
+                        : `Equivale a ${formatUsd(round2(numVe(abonoAmount) / activeRate))}`}
                     </div>
                   )}
                 </div>
@@ -551,7 +717,11 @@ export default function DebtsView() {
                   <select
                     className="select"
                     value={abonoMethod}
-                    onChange={(e) => setAbonoMethod(e.target.value)}
+                    onChange={(e) => {
+                      const nextMethod = e.target.value;
+                      setAbonoMethod(nextMethod);
+                      if (nextMethod !== 'pago_movil') clearAbonoProof();
+                    }}
                   >
                     {ABONO_METHODS.map((m) => (
                       <option key={m.id} value={m.id}>
@@ -613,6 +783,66 @@ export default function DebtsView() {
                 </div>
               )}
 
+              {abonoMethod === 'pago_movil' && (
+                <div className="ocr-proof-box">
+                  <div className="ocr-proof-header">
+                    <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--ink-secondary)' }}>
+                      Capture de Pago Movil (opcional)
+                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <label
+                        className="btn btn-outline btn-xs"
+                        style={{ cursor: abonoProofLoading ? 'wait' : 'pointer' }}
+                      >
+                        <Camera size={12} />
+                        <span>{abonoProofLoading ? 'Leyendo...' : 'Leer capture'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          style={{ display: 'none' }}
+                          disabled={abonoProofLoading}
+                          onChange={handleAbonoProofFile}
+                        />
+                      </label>
+                      {(abonoProofPill || abonoProofHash) && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          onClick={clearAbonoProof}
+                          aria-label="Quitar capture"
+                        >
+                          <X size={12} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {(abonoProofPreview || abonoProofPill) && (
+                    <div className="ocr-proof-preview">
+                      {abonoProofPreview && (
+                        <img src={abonoProofPreview} alt="Capture" className="ocr-proof-thumb" />
+                      )}
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        {abonoProofPill && (
+                          <span
+                            className={`ocr-status-pill ${abonoProofPill.tone}`}
+                            style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}
+                            title={abonoProofPill.pillText}
+                          >
+                            {abonoProofPill.pillText}
+                          </span>
+                        )}
+                        {abonoProofPill?.detailText && (
+                          <div style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }}>
+                            {abonoProofPill.detailText}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+
               <div>
                 <label className="field-label">Referencia (opcional)</label>
                 <input
@@ -639,7 +869,7 @@ export default function DebtsView() {
                 <button
                   type="button"
                   className="btn btn-outline"
-                  onClick={() => setActiveGroup(null)}
+                  onClick={closePaymentModal}
                 >
                   Cancelar
                 </button>

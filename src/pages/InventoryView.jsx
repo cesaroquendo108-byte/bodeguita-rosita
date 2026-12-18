@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   Search,
   X,
@@ -14,10 +14,19 @@ import {
   Camera,
   Check,
   DollarSign,
+  Lock,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs, formatUsd, round2 } from '../lib/rates.js';
+import { formatBs, formatUsd, round2, parseVeNumber } from '../lib/rates.js';
 import { exportCatalogExcel } from '../lib/exportExcel.js';
+import { matchesSearchQuery } from '../lib/search.js';
+import { can, ACTIONS } from '../lib/permissions.js';
+
+function numVe(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
+  const parsed = parseVeNumber(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 function compressImage(file, maxSize = 720, quality = 0.82) {
   return new Promise((resolve, reject) => {
@@ -88,6 +97,8 @@ export default function InventoryView() {
     categories: storeCategories = [],
     settings = {},
     activeRate = 0,
+    role,
+    isDemo,
     addProduct,
     updateProduct,
     deleteProduct,
@@ -95,8 +106,12 @@ export default function InventoryView() {
     uploadProductMedia,
   } = useStore();
 
+  const canViewCost = can(role, ACTIONS.INVENTORY_COST, { isDemo });
+  const canEditPrice = can(role, ACTIONS.INVENTORY_EDIT_PRICE, { isDemo });
+
   const [viewMode, setViewMode] = useState('cards');
   const [query, setQuery] = useState('');
+  const deferredQuery = useDeferredValue(query);
   const [selectedCategory, setSelectedCategory] = useState('Todas');
   const [filterLowStock, setFilterLowStock] = useState(false);
   const [filterZeroPrice, setFilterZeroPrice] = useState(false);
@@ -145,14 +160,14 @@ export default function InventoryView() {
     const next = {};
     for (const p of activeProducts) {
       next[p.id] = {
-        costoCajaUsd: String(Number(p.costoCajaUsd || 0)),
+        costoCajaUsd: canViewCost ? String(Number(p.costoCajaUsd || 0)) : '0',
         precioUnidadUsd: String(Number(p.precioUnidadUsd || 0)),
         precioCajaUsd: String(Number(p.precioCajaUsd || 0)),
         stockUnidades: String(Number(p.stockUnidades || 0)),
       };
     }
     setTableDrafts(next);
-  }, [activeProducts]);
+  }, [activeProducts, canViewCost]);
 
   const lowStockCount = useMemo(
     () => activeProducts.filter((p) => Number(p.stockUnidades || 0) <= Number(p.stockMinimo || 5)).length,
@@ -164,23 +179,20 @@ export default function InventoryView() {
   );
 
   const filteredProducts = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const hasQuery = Boolean(String(deferredQuery || '').trim());
     return activeProducts.filter((p) => {
       const cat = p.category || p.categoria;
       const name = p.name || p.nombre || '';
       if (selectedCategory !== 'Todas' && cat !== selectedCategory) return false;
       if (filterLowStock && Number(p.stockUnidades || 0) > Number(p.stockMinimo || 5)) return false;
       if (filterZeroPrice && Number(p.precioUnidadUsd || 0) > 0) return false;
-      if (!q) return true;
-      const haystack = [name, p.sku, p.brand, cat, p.calibre]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(q);
+      if (!hasQuery) return true;
+      return matchesSearchQuery([name, p.sku, p.brand, cat, p.calibre], deferredQuery);
     });
-  }, [activeProducts, query, selectedCategory, filterLowStock, filterZeroPrice]);
+  }, [activeProducts, deferredQuery, selectedCategory, filterLowStock, filterZeroPrice]);
 
   const openCreateModal = () => {
+    if (!canEditPrice) return;
     setEditingId(null);
     setForm(emptyProductForm(categories[0] || 'Otro'));
     setFormError('');
@@ -198,7 +210,7 @@ export default function InventoryView() {
       unidadesPorCaja: Number(product.unidadesPorCaja || 1),
       tirosPorUnidad: product.tirosPorUnidad ?? '',
       calibre: product.calibre || '',
-      costoCajaUsd: Number(product.costoCajaUsd || 0),
+      costoCajaUsd: canViewCost ? Number(product.costoCajaUsd || 0) : 0,
       precioUnidadUsd: Number(product.precioUnidadUsd || 0),
       precioCajaUsd: Number(product.precioCajaUsd || 0),
       stockUnidades: Number(product.stockUnidades || 0),
@@ -238,6 +250,10 @@ export default function InventoryView() {
   const handleSaveModal = async (e) => {
     e.preventDefault();
     setFormError('');
+    if (!editingId && !canEditPrice) {
+      setFormError('Solo administradores pueden crear productos.');
+      return;
+    }
     if (!form.name.trim()) {
       setFormError('El nombre del producto es obligatorio.');
       return;
@@ -251,14 +267,18 @@ export default function InventoryView() {
       category: form.category || 'Otro',
       categoria: form.category || 'Otro',
       cantidadCajaTexto: form.cantidadCajaTexto.trim(),
-      unidadesPorCaja: Math.max(1, Math.round(Number(form.unidadesPorCaja || 1))),
-      tirosPorUnidad: form.tirosPorUnidad === '' ? null : Number(form.tirosPorUnidad),
+      unidadesPorCaja: Math.max(1, Math.round(numVe(form.unidadesPorCaja || 1))),
+      tirosPorUnidad: form.tirosPorUnidad === '' ? null : numVe(form.tirosPorUnidad),
       calibre: form.calibre.trim(),
-      costoCajaUsd: round2(Math.max(0, Number(form.costoCajaUsd || 0))),
-      precioUnidadUsd: round2(Math.max(0, Number(form.precioUnidadUsd || 0))),
-      precioCajaUsd: round2(Math.max(0, Number(form.precioCajaUsd || 0))),
-      stockUnidades: Math.max(0, Math.round(Number(form.stockUnidades || 0))),
-      stockMinimo: Math.max(0, Math.round(Number(form.stockMinimo || 0))),
+      ...(canViewCost ? { costoCajaUsd: round2(Math.max(0, numVe(form.costoCajaUsd))) } : {}),
+      ...(canEditPrice
+        ? {
+            precioUnidadUsd: round2(Math.max(0, numVe(form.precioUnidadUsd))),
+            precioCajaUsd: round2(Math.max(0, numVe(form.precioCajaUsd))),
+          }
+        : {}),
+      stockUnidades: Math.max(0, Math.round(numVe(form.stockUnidades))),
+      stockMinimo: Math.max(0, Math.round(numVe(form.stockMinimo))),
       notasEmpaque: form.notasEmpaque.trim(),
       foto: form.foto,
     };
@@ -281,6 +301,7 @@ export default function InventoryView() {
   };
 
   const handleDelete = async (product) => {
+    if (!canEditPrice) return;
     if (!window.confirm(`Eliminar "${product.name}" del inventario?`)) return;
     try {
       await deleteProduct(product.id);
@@ -295,16 +316,23 @@ export default function InventoryView() {
     if (!draft) return;
 
     const patch = {
-      costoCajaUsd: round2(Math.max(0, Number(draft.costoCajaUsd || 0))),
-      precioUnidadUsd: round2(Math.max(0, Number(draft.precioUnidadUsd || 0))),
-      precioCajaUsd: round2(Math.max(0, Number(draft.precioCajaUsd || 0))),
-      stockUnidades: Math.max(0, Math.round(Number(draft.stockUnidades || 0))),
+      ...(canViewCost
+        ? { costoCajaUsd: round2(Math.max(0, numVe(draft.costoCajaUsd))) }
+        : {}),
+      ...(canEditPrice
+        ? {
+            precioUnidadUsd: round2(Math.max(0, numVe(draft.precioUnidadUsd))),
+            precioCajaUsd: round2(Math.max(0, numVe(draft.precioCajaUsd))),
+          }
+        : {}),
+      stockUnidades: Math.max(0, Math.round(numVe(draft.stockUnidades))),
     };
 
     const unchanged =
-      patch.costoCajaUsd === round2(Number(product.costoCajaUsd || 0)) &&
-      patch.precioUnidadUsd === round2(Number(product.precioUnidadUsd || 0)) &&
-      patch.precioCajaUsd === round2(Number(product.precioCajaUsd || 0)) &&
+      (!canViewCost || patch.costoCajaUsd === round2(Number(product.costoCajaUsd || 0))) &&
+      (!canEditPrice ||
+        (patch.precioUnidadUsd === round2(Number(product.precioUnidadUsd || 0)) &&
+          patch.precioCajaUsd === round2(Number(product.precioCajaUsd || 0)))) &&
       patch.stockUnidades === Number(product.stockUnidades || 0);
 
     if (unchanged) {
@@ -437,12 +465,25 @@ export default function InventoryView() {
             <span>{exporting ? 'Exportando...' : 'Excel'}</span>
           </button>
 
-          <button type="button" className="btn btn-primary btn-sm" onClick={openCreateModal}>
-            <Plus size={15} />
-            <span>Nuevo</span>
-          </button>
+          {canEditPrice && (
+            <button type="button" className="btn btn-primary btn-sm" onClick={openCreateModal}>
+              <Plus size={15} />
+              <span>Nuevo</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {(!canViewCost || !canEditPrice) && (
+        <div className="alert alert-info" style={{ padding: '8px 12px', fontSize: 12.5 }}>
+          <div className="alert-content">
+            <Lock size={14} />
+            <span>
+              Modo colaborador: puedes consultar el catalogo y ajustar stock. Costos, edicion de precios y eliminacion estan reservados para administradores.
+            </span>
+          </div>
+        </div>
+      )}
 
       {statusBanner && (
         <div className="alert alert-success">
@@ -588,22 +629,24 @@ export default function InventoryView() {
                   {isQuickEditing ? (
                     <div className="mobile-inline-card-editor" style={{ marginTop: 'auto' }}>
                       <div className="mobile-inline-card-grid">
-                        <div>
-                          <label className="mobile-inline-field-label">Costo Caja $</label>
-                          <input
-                            type="number"
-                            min="0"
-                            step="0.01"
-                            className="input input-sm mono"
-                            value={draft.costoCajaUsd}
-                            onChange={(e) =>
-                              setTableDrafts((prev) => ({
-                                ...prev,
-                                [p.id]: { ...draft, costoCajaUsd: e.target.value },
-                              }))
-                            }
-                          />
-                        </div>
+                        {canViewCost && (
+                          <div>
+                            <label className="mobile-inline-field-label">Costo Caja $</label>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              className="input input-sm mono"
+                              value={draft.costoCajaUsd}
+                              onChange={(e) =>
+                                setTableDrafts((prev) => ({
+                                  ...prev,
+                                  [p.id]: { ...draft, costoCajaUsd: e.target.value },
+                                }))
+                              }
+                            />
+                          </div>
+                        )}
                         <div>
                           <label className="mobile-inline-field-label">Precio Ud $</label>
                           <input
@@ -611,6 +654,7 @@ export default function InventoryView() {
                             min="0"
                             step="0.01"
                             className="input input-sm mono"
+                            disabled={!canEditPrice}
                             value={draft.precioUnidadUsd}
                             onChange={(e) =>
                               setTableDrafts((prev) => ({
@@ -627,6 +671,7 @@ export default function InventoryView() {
                             min="0"
                             step="0.01"
                             className="input input-sm mono"
+                            disabled={!canEditPrice}
                             value={draft.precioCajaUsd}
                             onChange={(e) =>
                               setTableDrafts((prev) => ({
@@ -704,14 +749,20 @@ export default function InventoryView() {
 
                       <div style={{ textAlign: 'right' }}>
                         <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>
-                          {unitsPerBox > 1 ? `Caja x${unitsPerBox}` : 'Costo Ud'}
+                          {unitsPerBox > 1 ? `Caja x${unitsPerBox}` : canViewCost ? 'Costo Ud' : 'Empaque'}
                         </div>
                         <div className="mono" style={{ fontWeight: 700 }}>
-                          {unitsPerBox > 1 ? formatUsd(boxPrice) : formatUsd(unitCost)}
+                          {unitsPerBox > 1
+                            ? formatUsd(boxPrice)
+                            : canViewCost
+                              ? formatUsd(unitCost)
+                              : 'Unitario'}
                         </div>
-                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                          Costo cj: {formatUsd(Number(p.costoCajaUsd || 0))}
-                        </div>
+                        {canViewCost && (
+                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                            Costo cj: {formatUsd(Number(p.costoCajaUsd || 0))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   )}
@@ -724,7 +775,15 @@ export default function InventoryView() {
                       onClick={() => toggleQuickCard(p.id)}
                     >
                       <DollarSign size={13} />
-                      <span>{isQuickEditing ? 'Ocultar editor' : isSaved ? 'Guardado' : 'Precio/Stock'}</span>
+                      <span>
+                        {isQuickEditing
+                          ? 'Ocultar editor'
+                          : isSaved
+                            ? 'Guardado'
+                            : canEditPrice
+                              ? 'Precio/Stock'
+                              : 'Stock rapido'}
+                      </span>
                     </button>
 
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
@@ -746,15 +805,17 @@ export default function InventoryView() {
                         <Edit3 size={12} />
                         <span>Editar</span>
                       </button>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        style={{ width: 28, height: 28, color: 'var(--danger)', flexShrink: 0 }}
-                        onClick={() => handleDelete(p)}
-                        title="Eliminar"
-                      >
-                        <Trash2 size={13} />
-                      </button>
+                      {canEditPrice && (
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ width: 28, height: 28, color: 'var(--danger)', flexShrink: 0 }}
+                          onClick={() => handleDelete(p)}
+                          title="Eliminar"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -770,7 +831,7 @@ export default function InventoryView() {
               <tr>
                 <th>Producto</th>
                 <th>Empaque</th>
-                <th style={{ width: 110 }}>Costo Caja ($)</th>
+                {canViewCost && <th style={{ width: 110 }}>Costo Caja ($)</th>}
                 <th style={{ width: 110 }}>Precio Ud ($)</th>
                 <th style={{ width: 110 }}>Precio Caja ($)</th>
                 <th style={{ width: 100 }}>Stock (uds)</th>
@@ -836,23 +897,25 @@ export default function InventoryView() {
                       </div>
                     </td>
 
-                    <td>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        className="input input-sm mono"
-                        value={draft.costoCajaUsd}
-                        onChange={(e) =>
-                          setTableDrafts((prev) => ({
-                            ...prev,
-                            [p.id]: { ...draft, costoCajaUsd: e.target.value },
-                          }))
-                        }
-                        onBlur={() => commitTableRow(p)}
-                        onKeyDown={(e) => e.key === 'Enter' && commitTableRow(p)}
-                      />
-                    </td>
+                    {canViewCost && (
+                      <td>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          className="input input-sm mono"
+                          value={draft.costoCajaUsd}
+                          onChange={(e) =>
+                            setTableDrafts((prev) => ({
+                              ...prev,
+                              [p.id]: { ...draft, costoCajaUsd: e.target.value },
+                            }))
+                          }
+                          onBlur={() => commitTableRow(p)}
+                          onKeyDown={(e) => e.key === 'Enter' && commitTableRow(p)}
+                        />
+                      </td>
+                    )}
 
                     <td>
                       <input
@@ -860,6 +923,8 @@ export default function InventoryView() {
                         min="0"
                         step="0.01"
                         className="input input-sm mono"
+                        disabled={!canEditPrice}
+                        title={!canEditPrice ? 'Solo administradores pueden editar precios' : undefined}
                         style={{
                           borderColor:
                             Number(draft.precioUnidadUsd || 0) <= 0 ? 'var(--warning)' : undefined,
@@ -871,8 +936,8 @@ export default function InventoryView() {
                             [p.id]: { ...draft, precioUnidadUsd: e.target.value },
                           }))
                         }
-                        onBlur={() => commitTableRow(p)}
-                        onKeyDown={(e) => e.key === 'Enter' && commitTableRow(p)}
+                        onBlur={() => canEditPrice && commitTableRow(p)}
+                        onKeyDown={(e) => e.key === 'Enter' && canEditPrice && commitTableRow(p)}
                       />
                     </td>
 
@@ -882,6 +947,8 @@ export default function InventoryView() {
                         min="0"
                         step="0.01"
                         className="input input-sm mono"
+                        disabled={!canEditPrice}
+                        title={!canEditPrice ? 'Solo administradores pueden editar precios' : undefined}
                         value={draft.precioCajaUsd}
                         onChange={(e) =>
                           setTableDrafts((prev) => ({
@@ -889,8 +956,8 @@ export default function InventoryView() {
                             [p.id]: { ...draft, precioCajaUsd: e.target.value },
                           }))
                         }
-                        onBlur={() => commitTableRow(p)}
-                        onKeyDown={(e) => e.key === 'Enter' && commitTableRow(p)}
+                        onBlur={() => canEditPrice && commitTableRow(p)}
+                        onKeyDown={(e) => e.key === 'Enter' && canEditPrice && commitTableRow(p)}
                       />
                     </td>
 
@@ -1128,18 +1195,20 @@ export default function InventoryView() {
                 </div>
               </div>
 
-              <div className="form-grid-3">
-                <div>
-                  <label className="field-label">Costo por caja (USD)</label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="0.01"
-                    className="input mono"
-                    value={form.costoCajaUsd}
-                    onChange={(e) => setForm({ ...form, costoCajaUsd: e.target.value })}
-                  />
-                </div>
+              <div className={canViewCost ? 'form-grid-3' : 'form-grid-2'}>
+                {canViewCost && (
+                  <div>
+                    <label className="field-label">Costo por caja (USD)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      step="0.01"
+                      className="input mono"
+                      value={form.costoCajaUsd}
+                      onChange={(e) => setForm({ ...form, costoCajaUsd: e.target.value })}
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="field-label">Precio venta unidad (USD)</label>
                   <input
@@ -1147,6 +1216,7 @@ export default function InventoryView() {
                     min="0"
                     step="0.01"
                     className="input mono"
+                    disabled={!canEditPrice}
                     value={form.precioUnidadUsd}
                     onChange={(e) => setForm({ ...form, precioUnidadUsd: e.target.value })}
                   />
@@ -1158,6 +1228,7 @@ export default function InventoryView() {
                     min="0"
                     step="0.01"
                     className="input mono"
+                    disabled={!canEditPrice}
                     value={form.precioCajaUsd}
                     onChange={(e) => setForm({ ...form, precioCajaUsd: e.target.value })}
                   />

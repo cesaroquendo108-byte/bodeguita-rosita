@@ -139,6 +139,87 @@ export async function requestPasswordReset(email) {
   return true;
 }
 
+export async function confirmPasswordReset(token, password, passwordConfirm) {
+  const cleanToken = String(token || '').trim();
+  const pass = String(password ?? '');
+  const confirm = String(passwordConfirm ?? pass);
+  if (!cleanToken) {
+    throw new Error('El token de restablecimiento es obligatorio.');
+  }
+  if (!pass) {
+    throw new Error('Ingresa la nueva contraseña.');
+  }
+  if (pass !== confirm) {
+    throw new Error('Las contraseñas no coinciden.');
+  }
+  await pb.collection('users').confirmPasswordReset(cleanToken, pass, confirm);
+  return true;
+}
+
+const LOGIN_AVAILABILITY_TTL_MS = 30000;
+let loginAvailabilityCache = { value: null, expiresAt: 0 };
+let loginAvailabilityPending = null;
+
+function parseAuthMethodsResponse(methods) {
+  if (!methods || typeof methods !== 'object') {
+    return { password: true, google: true };
+  }
+
+  let password = true;
+  if (methods.password && typeof methods.password === 'object') {
+    password = Boolean(methods.password.enabled);
+  } else if ('emailPassword' in methods || 'usernamePassword' in methods) {
+    password = Boolean(methods.emailPassword || methods.usernamePassword);
+  }
+
+  let google = true;
+  if (Array.isArray(methods.authProviders)) {
+    google = methods.authProviders.some(
+      (p) => String(p?.name || '').trim().toLowerCase() === 'google',
+    );
+  } else if (methods.oauth2 && typeof methods.oauth2 === 'object') {
+    if (methods.oauth2.enabled === false) {
+      google = false;
+    } else if (Array.isArray(methods.oauth2.providers)) {
+      google = methods.oauth2.providers.some(
+        (p) => String(p?.name || '').trim().toLowerCase() === 'google',
+      );
+    }
+  }
+
+  return { password, google };
+}
+
+/** Consulta metodos de acceso habilitados en PocketBase con cache breve y fallback offline. */
+export async function getLoginAvailability({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && loginAvailabilityCache.value && now < loginAvailabilityCache.expiresAt) {
+    return loginAvailabilityCache.value;
+  }
+
+  if (!force && loginAvailabilityPending) {
+    return loginAvailabilityPending;
+  }
+
+  loginAvailabilityPending = (async () => {
+    try {
+      const methods = await pb.collection('users').listAuthMethods();
+      const parsed = parseAuthMethodsResponse(methods);
+      loginAvailabilityCache = {
+        value: parsed,
+        expiresAt: Date.now() + LOGIN_AVAILABILITY_TTL_MS,
+      };
+      return parsed;
+    } catch {
+      return { password: true, google: true };
+    } finally {
+      loginAvailabilityPending = null;
+    }
+  })();
+
+  return loginAvailabilityPending;
+}
+
 /** Rol de la app desde la coleccion admins (admin | collaborator | regular). */
 export async function fetchRole(email) {
   if (!email) return 'regular';
