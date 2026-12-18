@@ -66,7 +66,7 @@ export default function Layout({ activeTab, setActiveTab, loading, children }) {
   }, [products]);
 
   const currentMode = normalizeRateMode(rateMode);
-  const businessName = settings?.businessName || settings?.nombreNegocio || 'PiroControl';
+  const businessName = settings?.businessName || settings?.nombreNegocio || 'Bodeguita Rosita';
 
   const handleToggleRateMode = () => {
     if (typeof setRateMode !== 'function') return;

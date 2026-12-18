@@ -24,7 +24,7 @@ function resolveRate(settings) {
 
 function resolveBusinessName(settings) {
   return String(
-    settings?.businessName || settings?.storeName || settings?.nombreNegocio || 'PiroControl',
+    settings?.businessName || settings?.storeName || settings?.nombreNegocio || 'Bodeguita Rosita',
   ).trim();
 }
 

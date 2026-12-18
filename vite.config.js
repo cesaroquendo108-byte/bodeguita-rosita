@@ -44,9 +44,9 @@ export default defineConfig({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
       manifest: {
-        name: 'PiroControl POS',
-        short_name: 'PiroControl',
-        description: 'Sistema administrativo movil de ventas e inventario para pirotecnia',
+        name: 'Bodeguita Rosita',
+        short_name: 'Rosita POS',
+        description: 'Sistema administrativo movil de ventas e inventario para Bodeguita Rosita',
         start_url: '/',
         scope: '/',
         orientation: 'portrait-primary',

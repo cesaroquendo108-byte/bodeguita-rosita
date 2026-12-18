@@ -52,14 +52,34 @@ const LS_KEYS = {
   demo: 'piro_v1_demo',
 };
 
+export const DEFAULT_PAGO_MOVIL_ACCOUNTS = [
+  {
+    id: 'pm_mama',
+    label: 'Mama',
+    bank: 'BDV',
+    phone: '04122667936',
+    cedula: '11165218',
+    active: true,
+  },
+  {
+    id: 'pm_papa',
+    label: 'Papa',
+    bank: 'BDV',
+    phone: '04125656452',
+    cedula: '6218460',
+    active: true,
+  },
+];
+
 export const DEFAULT_SETTINGS = {
-  businessName: 'PiroControl',
+  businessName: 'Bodeguita Rosita',
   rif: '',
   phone: '',
   address: '',
-  pagoMovilBanco: '',
-  pagoMovilTelefono: '',
-  pagoMovilCedula: '',
+  pagoMovilBanco: 'BDV',
+  pagoMovilTelefono: '04122667936',
+  pagoMovilCedula: '11165218',
+  pagoMovilAccounts: DEFAULT_PAGO_MOVIL_ACCOUNTS,
   rateBcv: 940.77,
   rateParalelo: 1076.04,
   defaultRateMode: 'bcv',
@@ -97,22 +117,63 @@ function safeRound2(value) {
   return round2(num(value, 0));
 }
 
+export function normalizePagoMovilAccounts(rawAccounts, legacy = {}) {
+  if (Array.isArray(rawAccounts) && rawAccounts.length > 0) {
+    const clean = rawAccounts
+      .filter((acc) => acc && typeof acc === 'object')
+      .map((acc, idx) => ({
+        id: String(acc.id || `pm_${idx + 1}`).trim(),
+        label: String(acc.label || `Cuenta ${idx + 1}`).trim(),
+        bank: String(acc.bank || acc.banco || '').trim(),
+        phone: String(acc.phone || acc.telefono || '').trim(),
+        cedula: String(acc.cedula || acc.doc || acc.rif || '').trim(),
+        active: acc.active !== false,
+      }))
+      .filter((acc) => acc.label || acc.phone || acc.cedula || acc.bank);
+    if (clean.length > 0) return clean;
+  }
+
+  const legBank = String(legacy?.pagoMovilBanco || '').trim();
+  const legPhone = String(legacy?.pagoMovilTelefono || '').trim();
+  const legCedula = String(legacy?.pagoMovilCedula || '').trim();
+  if (legBank || legPhone || legCedula) {
+    return [
+      {
+        id: 'pm_principal',
+        label: 'Principal',
+        bank: legBank,
+        phone: legPhone,
+        cedula: legCedula,
+        active: true,
+      },
+    ];
+  }
+
+  return DEFAULT_PAGO_MOVIL_ACCOUNTS.map((acc) => ({ ...acc }));
+}
+
 export function normalizeSettings(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const merged = { ...DEFAULT_SETTINGS, ...src };
+  const pagoMovilAccounts = normalizePagoMovilAccounts(src.pagoMovilAccounts, src);
+  const primaryPm = pagoMovilAccounts.find((a) => a.active) || pagoMovilAccounts[0] || {};
+  const rawName = String(merged.businessName || '').trim();
+  const businessName =
+    !rawName || rawName === 'PiroControl' ? DEFAULT_SETTINGS.businessName : rawName;
   const whatsappFooter =
     merged.whatsappFooter === undefined || merged.whatsappFooter === null
       ? DEFAULT_SETTINGS.whatsappFooter
       : String(merged.whatsappFooter).trim();
   return {
     ...merged,
-    businessName: String(merged.businessName || 'PiroControl').trim() || 'PiroControl',
+    businessName,
     rif: String(merged.rif || '').trim(),
     phone: String(merged.phone || '').trim(),
     address: String(merged.address || '').trim(),
-    pagoMovilBanco: String(merged.pagoMovilBanco || '').trim(),
-    pagoMovilTelefono: String(merged.pagoMovilTelefono || '').trim(),
-    pagoMovilCedula: String(merged.pagoMovilCedula || '').trim(),
+    pagoMovilAccounts,
+    pagoMovilBanco: String(primaryPm.bank || merged.pagoMovilBanco || '').trim(),
+    pagoMovilTelefono: String(primaryPm.phone || merged.pagoMovilTelefono || '').trim(),
+    pagoMovilCedula: String(primaryPm.cedula || merged.pagoMovilCedula || '').trim(),
     rateBcv: posNum(merged.rateBcv, DEFAULT_SETTINGS.rateBcv),
     rateParalelo: posNum(merged.rateParalelo, DEFAULT_SETTINGS.rateParalelo),
     defaultRateMode: merged.defaultRateMode === 'paralelo' ? 'paralelo' : 'bcv',
@@ -389,6 +450,22 @@ export function normalizePaymentSplits(rawSplits, fallbackRate) {
 }
 
 function formatPagoMovilLines(cfg) {
+  const accounts = Array.isArray(cfg?.pagoMovilAccounts)
+    ? cfg.pagoMovilAccounts.filter((a) => a && a.active !== false && (a.phone || a.cedula || a.bank))
+    : [];
+
+  if (accounts.length > 0) {
+    const lines = ['Datos Pago Movil:'];
+    for (const acc of accounts) {
+      const parts = [];
+      if (acc.bank) parts.push(acc.bank);
+      if (acc.phone) parts.push(`Tel ${acc.phone}`);
+      if (acc.cedula) parts.push(`CI ${acc.cedula}`);
+      lines.push(`- ${acc.label || 'Cuenta'}: ${parts.join(' | ')}`);
+    }
+    return lines;
+  }
+
   const banco = String(cfg?.pagoMovilBanco || '').trim();
   const telefono = String(cfg?.pagoMovilTelefono || '').trim();
   const cedula = String(cfg?.pagoMovilCedula || '').trim();
@@ -801,7 +878,7 @@ export function restoreStockFromVoid(
 export function buildReceiptTextFromData(sale, settings = DEFAULT_SETTINGS, activeRate) {
   if (!sale) return '';
   const cfg = normalizeSettings(settings);
-  const businessTitle = String(cfg.businessName || 'PiroControl').trim().toUpperCase();
+  const businessTitle = String(cfg.businessName || 'Bodeguita Rosita').trim().toUpperCase();
   const divider = '----------------------------------------';
   const lines = [businessTitle];
 
@@ -910,7 +987,7 @@ export function buildDebtReminderTextFromData(
 ) {
   if (!customerDebt) return '';
   const cfg = normalizeSettings(settings);
-  const businessName = String(cfg.businessName || 'PiroControl').trim();
+  const businessName = String(cfg.businessName || 'Bodeguita Rosita').trim();
   const customerName = String(customerDebt.customerName || 'estimado cliente').trim();
   const salesList = Array.isArray(customerDebt.sales)
     ? customerDebt.sales
@@ -2324,7 +2401,7 @@ export function StoreProvider({ children }) {
         (snapshot.settings && typeof snapshot.settings === 'object');
 
       if (!hasValidDataset) {
-        throw new Error('El respaldo no contiene datos compatibles con PiroControl.');
+        throw new Error('El respaldo no contiene datos compatibles con Bodeguita Rosita.');
       }
 
       if (Array.isArray(snapshot.products)) commitProducts(snapshot.products);
@@ -2473,6 +2550,7 @@ export function StoreProvider({ children }) {
       user,
       isDemo,
       role,
+      roleResolved,
       online,
       syncStatus,
       lastSyncedAt,
@@ -2530,6 +2608,7 @@ export function StoreProvider({ children }) {
       user,
       isDemo,
       role,
+      roleResolved,
       online,
       syncStatus,
       lastSyncedAt,

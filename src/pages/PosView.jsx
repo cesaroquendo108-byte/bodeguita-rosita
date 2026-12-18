@@ -12,6 +12,8 @@ import {
   UserPlus,
   Check,
   ArrowUpDown,
+  Copy,
+  Smartphone,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
 import { formatBs, formatUsd, round2 } from '../lib/rates.js';
@@ -77,6 +79,28 @@ export default function PosView({ onGoInventory }) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [lastSale, setLastSale] = useState(null);
+  const [copiedPmId, setCopiedPmId] = useState(null);
+
+  const activePagoMovilAccounts = useMemo(() => {
+    const list = Array.isArray(settings?.pagoMovilAccounts) ? settings.pagoMovilAccounts : [];
+    return list.filter((a) => a && a.active !== false && (a.phone || a.cedula || a.bank));
+  }, [settings?.pagoMovilAccounts]);
+
+  const handleCopyPagoMovil = async (acc) => {
+    const text = `${acc.bank || 'BDV'} ${acc.phone || ''} ${acc.cedula || ''}`.trim();
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }
+    setCopiedPmId(acc.id);
+    setTimeout(() => setCopiedPmId(null), 1800);
+  };
 
   const bcvRate = Number(settings?.rateBcv || settings?.bcvRate || activeRate || 940.77);
   const parallelRate = Number(
@@ -725,6 +749,60 @@ export default function PosView({ onGoInventory }) {
             />
           </div>
         </div>
+
+        {(paymentMethod === 'pago_movil' || paymentMethod === 'mixto') &&
+          activePagoMovilAccounts.length > 0 && (
+            <div
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 9,
+                padding: '8px 10px',
+                backgroundColor: 'var(--surface)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 6,
+              }}
+            >
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  fontSize: 11,
+                  fontWeight: 700,
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                <Smartphone size={12} color="var(--accent)" />
+                <span>Cuentas Pago Movil para el cliente</span>
+              </div>
+              {activePagoMovilAccounts.map((acc) => (
+                <div
+                  key={acc.id}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    fontSize: 11.5,
+                  }}
+                >
+                  <div className="mono" style={{ minWidth: 0 }}>
+                    <strong>{acc.label}:</strong> {acc.phone} · CI {acc.cedula} · {acc.bank}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-outline btn-xs"
+                    onClick={() => handleCopyPagoMovil(acc)}
+                    style={{ flexShrink: 0 }}
+                  >
+                    {copiedPmId === acc.id ? <Check size={11} color="var(--success)" /> : <Copy size={11} />}
+                    <span>{copiedPmId === acc.id ? 'Copiado' : 'Copiar'}</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
 
         {(paymentMethod === 'pago_movil' ||
           paymentMethod === 'zelle' ||

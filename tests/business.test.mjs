@@ -337,17 +337,19 @@ test('exportExcel.js importa xlsx de forma dinamica y no estatica al tope del ar
   assert.equal(exportSalesExcel.constructor.name, 'AsyncFunction');
 });
 
-test('normalizeSettings, recibo/recordatorio Pago Movil sin emojis y helpers de pocketbase', async () => {
+test('normalizeSettings, recibo/recordatorio Pago Movil (Mama y Papa) sin emojis y helpers de pocketbase', async () => {
+  const defaultSettings = normalizeSettings({});
+  assert.equal(defaultSettings.businessName, 'Bodeguita Rosita');
+  assert.equal(defaultSettings.pagoMovilAccounts.length, 2);
+  assert.equal(defaultSettings.pagoMovilAccounts[0].phone, '04122667936');
+  assert.equal(defaultSettings.pagoMovilAccounts[0].cedula, '11165218');
+  assert.equal(defaultSettings.pagoMovilAccounts[1].phone, '04125656452');
+  assert.equal(defaultSettings.pagoMovilAccounts[1].cedula, '6218460');
+
   const settings = normalizeSettings({
-    pagoMovilBanco: ' Banesco ',
-    pagoMovilTelefono: ' 0414-1234567 ',
-    pagoMovilCedula: ' V-12345678 ',
+    businessName: 'Bodeguita Rosita',
     whatsappFooter: 'Vuelva pronto.',
   });
-
-  assert.equal(settings.pagoMovilBanco, 'Banesco');
-  assert.equal(settings.pagoMovilTelefono, '0414-1234567');
-  assert.equal(settings.pagoMovilCedula, 'V-12345678');
 
   const saleBase = {
     id: 'sale_1',
@@ -367,10 +369,11 @@ test('normalizeSettings, recibo/recordatorio Pago Movil sin emojis y helpers de 
   };
 
   const receiptPm = buildReceiptTextFromData(saleBase, settings, 940.77);
-  const pmIdx = receiptPm.indexOf('Datos Pago Movil:\nBanco: Banesco | Tel: 0414-1234567 | Doc: V-12345678');
+  const pmIdx = receiptPm.indexOf('- Mama: BDV | Tel 04122667936 | CI 11165218');
+  const papaIdx = receiptPm.indexOf('- Papa: BDV | Tel 04125656452 | CI 6218460');
   const footerIdx = receiptPm.indexOf('Vuelva pronto.');
-  assert.ok(pmIdx > -1, 'Debe incluir los datos de Pago Movil en recibo pago_movil');
-  assert.ok(footerIdx > pmIdx, 'Los datos de Pago Movil deben ir antes del whatsappFooter');
+  assert.ok(pmIdx > -1 && papaIdx > pmIdx, 'Debe incluir los datos de Pago Movil de Mama y Papa');
+  assert.ok(footerIdx > papaIdx, 'Los datos de Pago Movil deben ir antes del whatsappFooter');
 
   const receiptCash = buildReceiptTextFromData(
     { ...saleBase, paymentMethod: 'efectivo_usd' },
@@ -388,8 +391,9 @@ test('normalizeSettings, recibo/recordatorio Pago Movil sin emojis y helpers de 
     940.77,
   );
   assert.ok(
-    reminder.includes('Datos Pago Movil:\nBanco: Banesco | Tel: 0414-1234567 | Doc: V-12345678'),
-    'El recordatorio de fiado debe incluir los datos de Pago Movil',
+    reminder.includes('- Mama: BDV | Tel 04122667936 | CI 11165218') &&
+      reminder.includes('- Papa: BDV | Tel 04125656452 | CI 6218460'),
+    'El recordatorio de fiado debe incluir los datos de Pago Movil de Mama y Papa',
   );
 
   assert.equal(typeof requestPasswordReset, 'function');

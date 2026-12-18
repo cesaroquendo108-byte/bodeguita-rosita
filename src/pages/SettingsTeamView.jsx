@@ -41,7 +41,7 @@ export default function SettingsTeamView() {
     removeRole,
   } = useStore();
 
-  const [businessName, setBusinessName] = useState(settings.businessName || 'PiroControl');
+  const [businessName, setBusinessName] = useState(settings.businessName || 'Bodeguita Rosita');
   const [rif, setRif] = useState(settings.rif || '');
   const [phone, setPhone] = useState(settings.phone || '');
   const [address, setAddress] = useState(settings.address || '');
@@ -49,9 +49,9 @@ export default function SettingsTeamView() {
   const [rateBcv, setRateBcv] = useState(String(settings.rateBcv || 940.77));
   const [rateParalelo, setRateParalelo] = useState(String(settings.rateParalelo || 1076.04));
   const [defaultRateMode, setDefaultRateMode] = useState(settings.defaultRateMode || rateMode || 'bcv');
-  const [pagoMovilBanco, setPagoMovilBanco] = useState(settings.pagoMovilBanco || '');
-  const [pagoMovilTelefono, setPagoMovilTelefono] = useState(settings.pagoMovilTelefono || '');
-  const [pagoMovilCedula, setPagoMovilCedula] = useState(settings.pagoMovilCedula || '');
+  const [pagoMovilAccounts, setPagoMovilAccounts] = useState(() =>
+    Array.isArray(settings.pagoMovilAccounts) ? settings.pagoMovilAccounts : [],
+  );
 
   const [refreshingRate, setRefreshingRate] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
@@ -69,7 +69,7 @@ export default function SettingsTeamView() {
 
   // Sync local inputs when remote settings update
   useEffect(() => {
-    setBusinessName(settings.businessName || 'PiroControl');
+    setBusinessName(settings.businessName || 'Bodeguita Rosita');
     setRif(settings.rif || '');
     setPhone(settings.phone || '');
     setAddress(settings.address || '');
@@ -77,9 +77,9 @@ export default function SettingsTeamView() {
     setRateBcv(String(settings.rateBcv ?? 940.77));
     setRateParalelo(String(settings.rateParalelo ?? 1076.04));
     setDefaultRateMode(settings.defaultRateMode || 'bcv');
-    setPagoMovilBanco(settings.pagoMovilBanco || '');
-    setPagoMovilTelefono(settings.pagoMovilTelefono || '');
-    setPagoMovilCedula(settings.pagoMovilCedula || '');
+    setPagoMovilAccounts(
+      Array.isArray(settings.pagoMovilAccounts) ? settings.pagoMovilAccounts : [],
+    );
   }, [settings]);
 
   const loadTeam = useCallback(async () => {
@@ -110,10 +110,22 @@ export default function SettingsTeamView() {
       return;
     }
 
+    const cleanAccounts = pagoMovilAccounts
+      .map((a, idx) => ({
+        id: a.id || `pm_${idx + 1}`,
+        label: String(a.label || `Cuenta ${idx + 1}`).trim(),
+        bank: String(a.bank || '').trim(),
+        phone: String(a.phone || '').trim(),
+        cedula: String(a.cedula || '').trim(),
+        active: a.active !== false,
+      }))
+      .filter((a) => a.label || a.phone || a.cedula || a.bank);
+    const primaryPm = cleanAccounts.find((a) => a.active) || cleanAccounts[0] || {};
+
     setSavingSettings(true);
     try {
       await updateSettings({
-        businessName: businessName.trim() || 'PiroControl',
+        businessName: businessName.trim() || 'Bodeguita Rosita',
         rif: rif.trim(),
         phone: phone.trim(),
         address: address.trim(),
@@ -121,9 +133,10 @@ export default function SettingsTeamView() {
         rateBcv: bcvNum,
         rateParalelo: parNum,
         defaultRateMode,
-        pagoMovilBanco: pagoMovilBanco.trim(),
-        pagoMovilTelefono: pagoMovilTelefono.trim(),
-        pagoMovilCedula: pagoMovilCedula.trim(),
+        pagoMovilAccounts: cleanAccounts,
+        pagoMovilBanco: primaryPm.bank || '',
+        pagoMovilTelefono: primaryPm.phone || '',
+        pagoMovilCedula: primaryPm.cedula || '',
       });
       if (setRateMode) setRateMode(defaultRateMode);
       setStatusMsg('Configuracion y tasas guardadas.');
@@ -140,17 +153,53 @@ export default function SettingsTeamView() {
     setStatusMsg('');
     setSavingPagoMovil(true);
     try {
+      const cleanAccounts = pagoMovilAccounts
+        .map((a, idx) => ({
+          id: a.id || `pm_${idx + 1}`,
+          label: String(a.label || `Cuenta ${idx + 1}`).trim(),
+          bank: String(a.bank || '').trim(),
+          phone: String(a.phone || '').trim(),
+          cedula: String(a.cedula || '').trim(),
+          active: a.active !== false,
+        }))
+        .filter((a) => a.label || a.phone || a.cedula || a.bank);
+      const primaryPm = cleanAccounts.find((a) => a.active) || cleanAccounts[0] || {};
       await updateSettings({
-        pagoMovilBanco: pagoMovilBanco.trim(),
-        pagoMovilTelefono: pagoMovilTelefono.trim(),
-        pagoMovilCedula: pagoMovilCedula.trim(),
+        pagoMovilAccounts: cleanAccounts,
+        pagoMovilBanco: primaryPm.bank || '',
+        pagoMovilTelefono: primaryPm.phone || '',
+        pagoMovilCedula: primaryPm.cedula || '',
       });
-      setStatusMsg('Datos de Pago Movil guardados.');
+      setStatusMsg('Cuentas de Pago Movil guardadas.');
     } catch (err) {
-      setErrorMsg(String(err?.message || 'Error guardando datos de Pago Movil.'));
+      setErrorMsg(String(err?.message || 'Error guardando cuentas de Pago Movil.'));
     } finally {
       setSavingPagoMovil(false);
     }
+  };
+
+  const handleUpdatePmField = (idx, field, val) => {
+    setPagoMovilAccounts((prev) =>
+      prev.map((item, i) => (i === idx ? { ...item, [field]: val } : item)),
+    );
+  };
+
+  const handleAddPmAccount = () => {
+    setPagoMovilAccounts((prev) => [
+      ...prev,
+      {
+        id: `pm_${Date.now()}`,
+        label: `Cuenta ${prev.length + 1}`,
+        bank: 'BDV',
+        phone: '',
+        cedula: '',
+        active: true,
+      },
+    ]);
+  };
+
+  const handleRemovePmAccount = (idx) => {
+    setPagoMovilAccounts((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handleRefreshBcv = async () => {
@@ -422,54 +471,107 @@ export default function SettingsTeamView() {
         </div>
       </form>
 
-      {/* Pago Movil for Receipts and Collections */}
+      {/* Pago Movil Accounts for Receipts and Collections */}
       <form onSubmit={handleSavePagoMovil} className="card card-pad stack-md">
         <div className="row-between">
           <h2 className="card-title" style={{ margin: 0 }}>
             <Smartphone size={17} color="var(--accent)" />
-            <span>Datos de Pago Movil para Recibos y Cobros</span>
+            <span>Cuentas Pago Movil (Mama y Papa)</span>
           </h2>
+          <button
+            type="button"
+            className="btn btn-outline btn-xs"
+            onClick={handleAddPmAccount}
+          >
+            <Plus size={13} />
+            <span>Agregar cuenta</span>
+          </button>
         </div>
 
-        <div className="form-grid-3">
-          <div>
-            <label className="field-label" htmlFor="pm-banco">Banco</label>
-            <input
-              id="pm-banco"
-              type="text"
-              className="input"
-              placeholder="Ej. Banesco / Venezuela / Mercantil / BNC"
-              value={pagoMovilBanco}
-              onChange={(e) => setPagoMovilBanco(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="field-label" htmlFor="pm-telefono">Telefono</label>
-            <input
-              id="pm-telefono"
-              type="tel"
-              className="input mono"
-              placeholder="Ej. 0414-0000000"
-              value={pagoMovilTelefono}
-              onChange={(e) => setPagoMovilTelefono(e.target.value)}
-            />
-          </div>
-          <div>
-            <label className="field-label" htmlFor="pm-cedula">Cedula / RIF</label>
-            <input
-              id="pm-cedula"
-              type="text"
-              className="input mono"
-              placeholder="Ej. V-12345678 / J-12345678-9"
-              value={pagoMovilCedula}
-              onChange={(e) => setPagoMovilCedula(e.target.value)}
-            />
-          </div>
+        <div className="stack-sm">
+          {pagoMovilAccounts.map((acc, idx) => (
+            <div
+              key={acc.id || idx}
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                padding: 12,
+                backgroundColor: 'var(--surface-subtle)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+              }}
+            >
+              <div className="row-between">
+                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 8, fontSize: 13, fontWeight: 700 }}>
+                  <input
+                    type="checkbox"
+                    checked={acc.active !== false}
+                    onChange={(e) => handleUpdatePmField(idx, 'active', e.target.checked)}
+                  />
+                  <span>Activa en recibos y caja</span>
+                </label>
+                {pagoMovilAccounts.length > 1 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    style={{ color: 'var(--danger)' }}
+                    onClick={() => handleRemovePmAccount(idx)}
+                  >
+                    <Trash2 size={13} />
+                  </button>
+                )}
+              </div>
+
+              <div className="form-grid-2">
+                <div>
+                  <label className="field-label">Titular / Etiqueta</label>
+                  <input
+                    type="text"
+                    className="input input-sm"
+                    placeholder="Ej. Mama / Papa"
+                    value={acc.label || ''}
+                    onChange={(e) => handleUpdatePmField(idx, 'label', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Banco</label>
+                  <input
+                    type="text"
+                    className="input input-sm"
+                    placeholder="Ej. BDV"
+                    value={acc.bank || ''}
+                    onChange={(e) => handleUpdatePmField(idx, 'bank', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Telefono</label>
+                  <input
+                    type="tel"
+                    className="input input-sm mono"
+                    placeholder="04120000000"
+                    value={acc.phone || ''}
+                    onChange={(e) => handleUpdatePmField(idx, 'phone', e.target.value)}
+                  />
+                </div>
+                <div>
+                  <label className="field-label">Cedula / RIF</label>
+                  <input
+                    type="text"
+                    className="input input-sm mono"
+                    placeholder="11165218"
+                    value={acc.cedula || ''}
+                    onChange={(e) => handleUpdatePmField(idx, 'cedula', e.target.value)}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
         </div>
 
         <div className="row-between">
           <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-            Se utiliza como referencia de cobro en recibos y mensajes a clientes.
+            Las cuentas activas aparecen para copiar en Caja POS y en comprobantes/cobros por WhatsApp.
           </div>
           <button type="submit" className="btn btn-primary" disabled={savingPagoMovil}>
             <Check size={15} />
@@ -483,7 +585,7 @@ export default function SettingsTeamView() {
         <div className="row-between">
           <h2 className="card-title" style={{ margin: 0 }}>
             <Users size={17} color="var(--accent)" />
-            <span>Equipo en PocketBase</span>
+            <span>Acceso cerrado (PocketBase)</span>
           </h2>
           {!isDemo && (
             <button

@@ -113,10 +113,10 @@ export default function LoginView() {
           </div>
           <div>
             <div style={{ fontSize: 18, fontWeight: 800, letterSpacing: '-0.02em' }}>
-              PiroControl POS
+              Bodeguita Rosita
             </div>
             <div style={{ fontSize: 12.5, color: '#A1A1AA' }}>
-              Ventas por caja y unidad, inventario, fiados y caja USD/Bs
+              Sistema privado de ventas, inventario y fiados
             </div>
           </div>
         </div>

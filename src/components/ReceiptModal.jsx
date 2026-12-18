@@ -45,7 +45,7 @@ export default function ReceiptModal({ sale, onClose }) {
     const rate = Number(sale.rateApplied || sale.rate || sale.rateUsed || 0);
     const totalBs = Number(sale.totalBs || totalUsd * rate);
     const lines = [
-      settings?.businessName || 'PiroControl',
+      settings?.businessName || 'Bodeguita Rosita',
       `Recibo: ${sale.folio || sale.id}`,
       `Fecha: ${new Date(sale.createdAt || sale.created || Date.now()).toLocaleString('es-VE')}`,
       `Total: ${formatUsd(totalUsd)} (${formatBs(totalBs)})`,
@@ -55,7 +55,7 @@ export default function ReceiptModal({ sale, onClose }) {
 
   if (!sale) return null;
 
-  const businessName = settings?.businessName || settings?.nombreNegocio || 'PiroControl';
+  const businessName = settings?.businessName || settings?.nombreNegocio || 'Bodeguita Rosita';
   const businessRif = settings?.rif || '';
   const businessPhone = settings?.phone || settings?.telefono || '';
   const receiptFooter =
@@ -268,6 +268,24 @@ export default function ReceiptModal({ sale, onClose }) {
                 Nota: {saleNotes}
               </div>
             )}
+
+            {Array.isArray(settings?.pagoMovilAccounts) &&
+              settings.pagoMovilAccounts.some((a) => a && a.active !== false) &&
+              (sale.paymentMethod === 'pago_movil' ||
+                sale.paymentMethod === 'mixto' ||
+                sale.paymentMethod === 'fiado' ||
+                balanceUsd > 0) && (
+                <div style={{ marginTop: 8, fontSize: 11, color: '#3F3F46', lineHeight: 1.45 }}>
+                  <div style={{ fontWeight: 700 }}>Datos Pago Movil:</div>
+                  {settings.pagoMovilAccounts
+                    .filter((a) => a && a.active !== false)
+                    .map((acc) => (
+                      <div key={acc.id}>
+                        {acc.label}: {[acc.bank, acc.phone, acc.cedula ? `CI ${acc.cedula}` : ''].filter(Boolean).join(' · ')}
+                      </div>
+                    ))}
+                </div>
+              )}
 
             <div className="receipt-divider" />
 
