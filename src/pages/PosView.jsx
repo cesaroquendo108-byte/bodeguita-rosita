@@ -69,6 +69,7 @@ export default function PosView({ onGoInventory }) {
 
   const [discountUsd, setDiscountUsd] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('efectivo_usd');
+  const [pagoMovilAccountId, setPagoMovilAccountId] = useState('');
   const [reference, setReference] = useState('');
   const [mixtoAmounts, setMixtoAmounts] = useState(EMPTY_MIXTO_AMOUNTS);
   const [receivedInput, setReceivedInput] = useState('');
@@ -85,6 +86,14 @@ export default function PosView({ onGoInventory }) {
     const list = Array.isArray(settings?.pagoMovilAccounts) ? settings.pagoMovilAccounts : [];
     return list.filter((a) => a && a.active !== false && (a.phone || a.cedula || a.bank));
   }, [settings?.pagoMovilAccounts]);
+
+  const selectedPmAccount = useMemo(() => {
+    if (activePagoMovilAccounts.length === 0) return null;
+    return (
+      activePagoMovilAccounts.find((a) => a.id === pagoMovilAccountId) ||
+      activePagoMovilAccounts[0]
+    );
+  }, [activePagoMovilAccounts, pagoMovilAccountId]);
 
   const handleCopyPagoMovil = async (acc) => {
     const text = `${acc.bank || 'BDV'} ${acc.phone || ''} ${acc.cedula || ''}`.trim();
@@ -338,6 +347,8 @@ export default function PosView({ onGoInventory }) {
         amountUsd: pmUsd,
         amountBs: pmBs,
         ref: cleanRef,
+        ...(selectedPmAccount?.id ? { accountId: selectedPmAccount.id } : {}),
+        ...(selectedPmAccount?.label ? { accountLabel: selectedPmAccount.label } : {}),
       });
     }
     if (zelleUsd > 0) {
@@ -378,7 +389,7 @@ export default function PosView({ onGoInventory }) {
       mixtoMissingUsd,
       mixtoChangeUsd,
     };
-  }, [mixtoAmounts, currentRate, reference, totalUsd]);
+  }, [mixtoAmounts, currentRate, reference, totalUsd, selectedPmAccount]);
 
   const changeUsd = useMemo(() => {
     if (paymentMethod === 'fiado') return 0;
@@ -433,6 +444,10 @@ export default function PosView({ onGoInventory }) {
         ? Math.min(totalUsd, Math.max(0, round2(Number(fiadoAbonoUsd || 0))))
         : totalUsd;
 
+    const usesPagoMovil =
+      paymentMethod === 'pago_movil' ||
+      (paymentMethod === 'mixto' && Number(mixtoAmounts.pago_movil || 0) > 0);
+
     setSubmitting(true);
     try {
       const createdSale = await createSale({
@@ -449,6 +464,12 @@ export default function PosView({ onGoInventory }) {
         rateMode: normalizedRateMode,
         customRate: currentRate,
         paymentMethod,
+        ...(usesPagoMovil && selectedPmAccount?.id
+          ? { pagoMovilAccountId: selectedPmAccount.id }
+          : {}),
+        ...(usesPagoMovil && selectedPmAccount?.label
+          ? { pagoMovilAccountLabel: selectedPmAccount.label }
+          : {}),
         paymentSplits,
         paymentRef: reference.trim(),
         receivedUsd: finalReceivedUsd,
@@ -460,6 +481,7 @@ export default function PosView({ onGoInventory }) {
 
       setCart([]);
       setDiscountUsd('');
+      setPagoMovilAccountId(activePagoMovilAccounts[0]?.id || '');
       setReference('');
       setMixtoAmounts(EMPTY_MIXTO_AMOUNTS);
       setReceivedInput('');
@@ -801,6 +823,42 @@ export default function PosView({ onGoInventory }) {
                   </button>
                 </div>
               ))}
+              <div
+                style={{
+                  borderTop: '1px dashed var(--border)',
+                  paddingTop: 6,
+                  marginTop: 2,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 5,
+                }}
+              >
+                <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--ink-secondary)' }}>
+                  Cuenta receptora:
+                </div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {activePagoMovilAccounts.map((acc) => {
+                    const isSelected = selectedPmAccount?.id === acc.id;
+                    return (
+                      <button
+                        key={acc.id}
+                        type="button"
+                        onClick={() => setPagoMovilAccountId(acc.id)}
+                        aria-pressed={isSelected}
+                        className={isSelected ? 'btn btn-primary btn-xs' : 'btn btn-outline btn-xs'}
+                        style={{
+                          flex: '1 1 auto',
+                          justifyContent: 'center',
+                          fontWeight: 700,
+                        }}
+                      >
+                        {isSelected && <Check size={12} />}
+                        <span>{acc.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           )}
 

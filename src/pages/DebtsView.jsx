@@ -38,6 +38,7 @@ export default function DebtsView() {
   const {
     openDebtsByCustomer = [],
     activeRate = 0,
+    settings = {},
     registerDebtPayment,
     buildDebtReminderText,
   } = useStore();
@@ -52,10 +53,24 @@ export default function DebtsView() {
   const [abonoAmount, setAbonoAmount] = useState('');
   const [abonoCurrency, setAbonoCurrency] = useState('USD');
   const [abonoMethod, setAbonoMethod] = useState('efectivo_usd');
+  const [abonoAccountId, setAbonoAccountId] = useState('');
   const [abonoRef, setAbonoRef] = useState('');
   const [abonoNotes, setAbonoNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [modalError, setModalError] = useState('');
+
+  const activePagoMovilAccounts = useMemo(() => {
+    const list = Array.isArray(settings?.pagoMovilAccounts) ? settings.pagoMovilAccounts : [];
+    return list.filter((a) => a && a.active !== false && (a.label || a.phone || a.cedula || a.bank));
+  }, [settings?.pagoMovilAccounts]);
+
+  const selectedAbonoAccount = useMemo(() => {
+    if (activePagoMovilAccounts.length === 0) return null;
+    return (
+      activePagoMovilAccounts.find((a) => a.id === abonoAccountId) ||
+      activePagoMovilAccounts[0]
+    );
+  }, [activePagoMovilAccounts, abonoAccountId]);
 
   const filteredGroups = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -93,6 +108,7 @@ export default function DebtsView() {
     setAbonoCurrency('USD');
     setAbonoAmount(suggestedUsd > 0 ? String(round2(suggestedUsd)) : '');
     setAbonoMethod('efectivo_usd');
+    setAbonoAccountId(activePagoMovilAccounts[0]?.id || '');
     setAbonoRef('');
     setAbonoNotes('');
     setModalError('');
@@ -126,6 +142,13 @@ export default function DebtsView() {
       const salesList = [...(activeGroup.sales || [])].sort((a, b) =>
         String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
       );
+      const accountPayload =
+        abonoMethod === 'pago_movil' && selectedAbonoAccount
+          ? {
+              accountId: selectedAbonoAccount.id,
+              accountLabel: selectedAbonoAccount.label,
+            }
+          : {};
 
       if (targetSaleId !== 'all') {
         await registerDebtPayment(targetSaleId, {
@@ -133,6 +156,7 @@ export default function DebtsView() {
           method: abonoMethod,
           ref: abonoRef.trim(),
           notes: abonoNotes.trim(),
+          ...accountPayload,
         });
       } else {
         let remaining = usdAmount;
@@ -146,6 +170,7 @@ export default function DebtsView() {
             method: abonoMethod,
             ref: abonoRef.trim(),
             notes: abonoNotes.trim() || 'Abono consolidado',
+            ...accountPayload,
           });
           remaining = round2(remaining - payHere);
         }
@@ -536,6 +561,57 @@ export default function DebtsView() {
                   </select>
                 </div>
               </div>
+
+              {abonoMethod === 'pago_movil' && activePagoMovilAccounts.length > 0 && (
+                <div
+                  style={{
+                    border: '1px solid var(--border)',
+                    borderRadius: 9,
+                    padding: '9px 11px',
+                    backgroundColor: 'var(--surface-subtle)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 6,
+                  }}
+                >
+                  <label className="field-label" style={{ margin: 0 }}>
+                    Cuenta receptora Pago Movil
+                  </label>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {activePagoMovilAccounts.map((acc) => {
+                      const isSelected = selectedAbonoAccount?.id === acc.id;
+                      return (
+                        <button
+                          key={acc.id}
+                          type="button"
+                          onClick={() => setAbonoAccountId(acc.id)}
+                          aria-pressed={isSelected}
+                          className={isSelected ? 'btn btn-primary btn-xs' : 'btn btn-outline btn-xs'}
+                          style={{
+                            flex: '1 1 auto',
+                            justifyContent: 'center',
+                            fontWeight: 700,
+                          }}
+                        >
+                          {isSelected && <Check size={12} />}
+                          <span>{acc.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {selectedAbonoAccount && (selectedAbonoAccount.phone || selectedAbonoAccount.bank) && (
+                    <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
+                      {[
+                        selectedAbonoAccount.bank,
+                        selectedAbonoAccount.phone,
+                        selectedAbonoAccount.cedula ? `CI ${selectedAbonoAccount.cedula}` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <label className="field-label">Referencia (opcional)</label>

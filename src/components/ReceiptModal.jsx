@@ -77,6 +77,12 @@ export default function ReceiptModal({ sale, onClose }) {
   const isVoided = sale.status === 'anulada' || sale.status === 'cancelled' || sale.cancelled === true;
   const paymentRef = sale.paymentRef || sale.reference || '';
   const saleNotes = sale.notes || sale.note || '';
+  const validSplits = Array.isArray(sale.paymentSplits)
+    ? sale.paymentSplits.filter((sp) => Number(sp?.amountUsd || 0) > 0 || Number(sp?.amountBs || 0) > 0)
+    : [];
+  const pmSplitLabel =
+    validSplits.find((sp) => sp.method === 'pago_movil' && sp.accountLabel)?.accountLabel || '';
+  const pmAccountLabel = String(sale.pagoMovilAccountLabel || pmSplitLabel || '').trim();
 
   const dateText = (() => {
     try {
@@ -235,8 +241,31 @@ export default function ReceiptModal({ sale, onClose }) {
 
             <div className="receipt-row">
               <span>Metodo:</span>
-              <span>{PAYMENT_LABELS[sale.paymentMethod] || sale.paymentMethod || 'Efectivo'}</span>
+              <span>
+                {PAYMENT_LABELS[sale.paymentMethod] || sale.paymentMethod || 'Efectivo'}
+                {sale.paymentMethod === 'pago_movil' && pmAccountLabel ? ` (${pmAccountLabel})` : ''}
+              </span>
             </div>
+            {sale.paymentMethod !== 'pago_movil' && pmAccountLabel && (
+              <div className="receipt-row">
+                <span>Cuenta Pago Movil:</span>
+                <span>{pmAccountLabel}</span>
+              </div>
+            )}
+            {sale.paymentMethod === 'mixto' && validSplits.length > 0 && (
+              <div style={{ marginTop: 4, fontSize: 11, color: '#3F3F46', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                {validSplits.map((sp, idx) => (
+                  <div key={`${sp.method}-${idx}`} className="receipt-row">
+                    <span>
+                      {PAYMENT_LABELS[sp.method] || sp.method}
+                      {sp.accountLabel ? ` (${sp.accountLabel})` : ''}
+                      {sp.ref ? ` Ref ${sp.ref}` : ''}:
+                    </span>
+                    <span className="mono">{formatUsd(Number(sp.amountUsd || 0))}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {paymentRef && (
               <div className="receipt-row">
                 <span>Referencia:</span>

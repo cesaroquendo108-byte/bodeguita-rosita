@@ -1,4 +1,5 @@
 import { round2, usdToBs } from './rates.js';
+import { computeCashDrawerBreakdown } from './analytics.js';
 
 function sanitizeSheetName(name) {
   return String(name || 'Hoja').replace(/[\\/*?:\[\]]/g, '').trim().slice(0, 31) || 'Hoja';
@@ -187,7 +188,92 @@ export async function exportCatalogExcel(products = [], settings = {}) {
   XLSX.writeFile(wb, `${slug}-inventario-${todayStamp()}.xlsx`);
 }
 
-function normalizeSale(sale, fallbackRate) {
+function buildAccountLabelMap(settings) {
+  const map = new Map();
+  const list = Array.isArray(settings?.pagoMovilAccounts) ? settings.pagoMovilAccounts : [];
+  for (const acc of list) {
+    if (!acc || typeof acc !== 'object') continue;
+    const id = String(acc.id || '').trim();
+    const label = String(acc.label || '').trim();
+    if (id && label) map.set(id, label);
+  }
+  return map;
+}
+
+function resolvePagoMovilAccountCell(sale, settings) {
+  const labelMap = buildAccountLabelMap(settings);
+  const pickLabel = (obj, fallbackObj = null) => {
+    const directLabel = String(
+      obj?.pagoMovilAccountLabel ??
+        obj?.accountLabel ??
+        obj?.pmAccountLabel ??
+        obj?.pagoMovilAccount?.label ??
+        fallbackObj?.pagoMovilAccountLabel ??
+        fallbackObj?.accountLabel ??
+        fallbackObj?.pmAccountLabel ??
+        fallbackObj?.pagoMovilAccount?.label ??
+        '',
+    ).trim();
+    if (directLabel) return directLabel;
+
+    const id = String(
+      obj?.pagoMovilAccountId ??
+        obj?.accountId ??
+        obj?.pmAccountId ??
+        obj?.pagoMovilAccount?.id ??
+        fallbackObj?.pagoMovilAccountId ??
+        fallbackObj?.accountId ??
+        fallbackObj?.pmAccountId ??
+        fallbackObj?.pagoMovilAccount?.id ??
+        '',
+    ).trim();
+    if (id && labelMap.has(id)) return labelMap.get(id);
+    return '';
+  };
+
+  const method = String(sale?.paymentMethod || sale?.metodoPago || sale?.method || '').trim();
+  if (method === 'mixto' && Array.isArray(sale?.paymentSplits)) {
+    const pmSplits = sale.paymentSplits.filter(
+      (sp) =>
+        sp &&
+        String(sp.method || '').trim() === 'pago_movil' &&
+        (Number(sp.amountUsd || 0) > 0 || Number(sp.amountBs || 0) > 0),
+    );
+    if (pmSplits.length > 0) {
+      const labels = [];
+      for (const sp of pmSplits) {
+        const lbl = pickLabel(sp, sale) || 'Sin especificar';
+        if (!labels.includes(lbl)) labels.push(lbl);
+      }
+      return labels.join(' | ');
+    }
+  }
+
+  if (method === 'pago_movil') {
+    return pickLabel(sale) || 'Sin especificar';
+  }
+
+  if (method === 'fiado' && Array.isArray(sale?.payments)) {
+    const pmPayments = sale.payments.filter(
+      (p) =>
+        p &&
+        String(p.method || '').trim() === 'pago_movil' &&
+        (Number(p.amountUsd || 0) > 0 || Number(p.amountBs || 0) > 0),
+    );
+    if (pmPayments.length > 0) {
+      const labels = [];
+      for (const p of pmPayments) {
+        const lbl = pickLabel(p) || 'Sin especificar';
+        if (!labels.includes(lbl)) labels.push(lbl);
+      }
+      return labels.join(' | ');
+    }
+  }
+
+  return String(sale?.pagoMovilAccountLabel || '').trim();
+}
+
+function normalizeSale(sale, fallbackRate, settings = {}) {
   const rate = Number(sale?.rateApplied ?? sale?.bcvRate ?? sale?.rateUsed ?? sale?.rate ?? sale?.tasa ?? fallbackRate) || 0;
   const isVoided = sale?.status === 'anulada' || sale?.status === 'cancelled';
   const totalUsd = round2(sale?.totalUsd ?? sale?.total ?? 0);
@@ -221,6 +307,7 @@ function normalizeSale(sale, fallbackRate) {
     phone: sale?.customerPhone || sale?.telefono || '',
     status: isVoided ? 'Anulada' : pendingUsd > 0 ? 'Fiado / Pendiente' : (sale?.status || sale?.estado || 'Pagada'),
     method: sale?.paymentMethod || sale?.metodoPago || sale?.method || '',
+    pagoMovilAccount: resolvePagoMovilAccountCell(sale, settings),
     currency: sale?.rateMode === 'paralelo' ? 'USD (Paralelo)' : (sale?.currency || sale?.moneda || 'USD'),
     rate,
     totalUsd,
@@ -268,13 +355,12 @@ function normalizeExpense(expense, fallbackRate) {
 }
 
 /**
- * Exporta ventas, detalle de items, fiados pendientes y gastos a Excel (.xlsx).
+ * Construye las hojas y filas del reporte de ventas/gastos para exportacion a Excel.
  */
-export async function exportSalesExcel(sales = [], expenses = [], settings = {}) {
-  const xlsxMod = await import('xlsx');
-  const XLSX = xlsxMod?.utils ? xlsxMod : xlsxMod?.default || xlsxMod;
+export function buildSalesExportData(sales = [], expenses = [], settings = {}) {
   const rate = resolveRate(settings);
-  const normSales = (Array.isArray(sales) ? sales : []).map((s) => normalizeSale(s, rate));
+  const rawSales = Array.isArray(sales) ? sales : [];
+  const normSales = rawSales.map((s) => normalizeSale(s, rate, settings));
   const activeSales = normSales.filter((s) => !s.isVoided);
   const normExpenses = (Array.isArray(expenses) ? expenses : []).map((e) => normalizeExpense(e, rate));
 
@@ -285,8 +371,20 @@ export async function exportSalesExcel(sales = [], expenses = [], settings = {})
   const totalExpensesUsd = round2(normExpenses.reduce((acc, e) => acc + e.amountUsd, 0));
   const totalExpensesBs = round2(normExpenses.reduce((acc, e) => acc + e.amountBs, 0));
   const netUsd = round2(totalPaidUsd - totalExpensesUsd);
+  const avgTicketUsd = activeSales.length > 0 ? round2(totalSoldUsd / activeSales.length) : 0;
+  const avgTicketBs =
+    rate > 0
+      ? usdToBs(avgTicketUsd, rate)
+      : activeSales.length > 0
+        ? round2(totalSoldBs / activeSales.length)
+        : 0;
 
-  const wb = XLSX.utils.book_new();
+  const drawer = computeCashDrawerBreakdown(rawSales, settings, 'todo', rate);
+  const pmMethodTotal = drawer.list.find((m) => m.id === 'pago_movil') || {
+    usd: 0,
+    bs: 0,
+    count: 0,
+  };
 
   const summaryCols = ['Indicador', 'Valor'];
   const summaryRows = [
@@ -294,10 +392,19 @@ export async function exportSalesExcel(sales = [], expenses = [], settings = {})
     { Indicador: 'Fecha de exportación', Valor: todayStamp() },
     { Indicador: 'Tasa BCV de referencia (Bs./$)', Valor: rate || 'No definida' },
     { Indicador: 'Total operaciones de venta', Valor: activeSales.length },
+    { Indicador: 'Ticket promedio ($)', Valor: avgTicketUsd },
+    { Indicador: 'Ticket promedio (Bs.)', Valor: avgTicketBs },
     { Indicador: 'Total vendido ($)', Valor: totalSoldUsd },
     { Indicador: 'Total vendido (Bs.)', Valor: totalSoldBs },
     { Indicador: 'Total cobrado ($)', Valor: totalPaidUsd },
     { Indicador: 'Total por cobrar / Fiados ($)', Valor: totalPendingUsd },
+    { Indicador: 'Total cobrado Pago Movil ($)', Valor: pmMethodTotal.usd },
+    { Indicador: 'Total cobrado Pago Movil (Bs.)', Valor: pmMethodTotal.bs },
+    ...drawer.pagoMovilAccounts.flatMap((acc) => [
+      { Indicador: `Pago Movil - ${acc.label} ($)`, Valor: acc.usd },
+      { Indicador: `Pago Movil - ${acc.label} (Bs.)`, Valor: acc.bs },
+      { Indicador: `Pago Movil - ${acc.label} (Ops)`, Valor: acc.count },
+    ]),
     { Indicador: 'Total gastos registrados', Valor: normExpenses.length },
     { Indicador: 'Total gastos ($)', Valor: totalExpensesUsd },
     { Indicador: 'Total gastos (Bs.)', Valor: totalExpensesBs },
@@ -312,6 +419,7 @@ export async function exportSalesExcel(sales = [], expenses = [], settings = {})
     'Teléfono',
     'Estado',
     'Método Pago',
+    'Cuenta Pago Movil',
     'Moneda',
     'Cant. Ítems',
     'Tasa BCV',
@@ -328,6 +436,7 @@ export async function exportSalesExcel(sales = [], expenses = [], settings = {})
     Teléfono: s.phone,
     Estado: s.status,
     'Método Pago': s.method,
+    'Cuenta Pago Movil': s.pagoMovilAccount,
     Moneda: s.currency,
     'Cant. Ítems': s.items.reduce((acc, it) => acc + (Number(it?.qty ?? it?.quantity ?? 1) || 1), 0),
     'Tasa BCV': s.rate || '',
@@ -393,6 +502,39 @@ export async function exportSalesExcel(sales = [], expenses = [], settings = {})
     'Monto (Bs.)': e.amountBs,
     Notas: e.notes,
   }));
+
+  return {
+    summaryCols,
+    summaryRows,
+    salesCols,
+    salesRows,
+    detailCols,
+    detailRows,
+    debtRows,
+    expenseCols,
+    expenseRows,
+  };
+}
+
+/**
+ * Exporta ventas, detalle de items, fiados pendientes y gastos a Excel (.xlsx).
+ */
+export async function exportSalesExcel(sales = [], expenses = [], settings = {}) {
+  const xlsxMod = await import('xlsx');
+  const XLSX = xlsxMod?.utils ? xlsxMod : xlsxMod?.default || xlsxMod;
+  const {
+    summaryCols,
+    summaryRows,
+    salesCols,
+    salesRows,
+    detailCols,
+    detailRows,
+    debtRows,
+    expenseCols,
+    expenseRows,
+  } = buildSalesExportData(sales, expenses, settings);
+
+  const wb = XLSX.utils.book_new();
 
   appendSheet(XLSX, wb, 'Resumen', summaryRows, summaryCols);
   appendSheet(XLSX, wb, 'Ventas', salesRows, salesCols);

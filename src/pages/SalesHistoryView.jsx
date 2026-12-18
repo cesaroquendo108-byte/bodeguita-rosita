@@ -66,12 +66,18 @@ export default function SalesHistoryView() {
         const itemsNames = (Array.isArray(s.items) ? s.items : [])
           .map((it) => it.productName || it.name)
           .join(' ');
+        const splitAccountLabels = (Array.isArray(s.paymentSplits) ? s.paymentSplits : [])
+          .map((sp) => sp?.accountLabel)
+          .filter(Boolean)
+          .join(' ');
         const haystack = [
           s.folio,
           s.id,
           s.customerName,
           s.customerPhone,
           s.paymentRef,
+          s.pagoMovilAccountLabel,
+          splitAccountLabels,
           s.notes,
           itemsNames,
         ]
@@ -222,6 +228,11 @@ export default function SalesHistoryView() {
                 const totalBs = Number(
                   s.totalBs || Number(s.totalUsd || 0) * Number(s.rateApplied || activeRate || 0),
                 );
+                const pmSplitLabel = Array.isArray(s.paymentSplits)
+                  ? s.paymentSplits.find((sp) => sp?.method === 'pago_movil' && sp?.accountLabel)
+                      ?.accountLabel || ''
+                  : '';
+                const pmAccountLabel = String(s.pagoMovilAccountLabel || pmSplitLabel || '').trim();
 
                 return (
                   <tr key={s.id} style={{ opacity: isVoided ? 0.65 : 1 }}>
@@ -257,6 +268,13 @@ export default function SalesHistoryView() {
                     <td>
                       <div style={{ fontSize: 12.5, fontWeight: 600 }}>
                         {METHOD_LABELS[s.paymentMethod] || s.paymentMethod}
+                        {pmAccountLabel && (
+                          <span style={{ color: 'var(--ink-muted)', fontWeight: 500 }}>
+                            {s.paymentMethod === 'pago_movil'
+                              ? ` · ${pmAccountLabel}`
+                              : ` · PM ${pmAccountLabel}`}
+                          </span>
+                        )}
                       </div>
                       {s.paymentRef && (
                         <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>

@@ -438,12 +438,21 @@ export function normalizePaymentSplits(rawSplits, fallbackRate) {
     }
     if (amountUsd <= 0 && amountBs <= 0) continue;
 
+    const accountId =
+      sp.accountId !== undefined && sp.accountId !== null ? String(sp.accountId).trim() : '';
+    const accountLabel =
+      sp.accountLabel !== undefined && sp.accountLabel !== null
+        ? String(sp.accountLabel).trim()
+        : '';
+
     out.push({
       method,
       amountUsd,
       amountBs,
       rateApplied,
       ref: String(sp.ref ?? sp.reference ?? '').trim(),
+      ...(accountId ? { accountId } : {}),
+      ...(accountLabel ? { accountLabel } : {}),
     });
   }
   return out;
@@ -621,6 +630,27 @@ export function computeSaleDraft(
     paymentMethod === 'mixto'
       ? normalizePaymentSplits(payload?.paymentSplits, rateApplied)
       : [];
+  const pmSplit = paymentSplits.find(
+    (sp) => sp.method === 'pago_movil' && (sp.accountId || sp.accountLabel),
+  );
+  const rawPmAccountId = payload?.pagoMovilAccountId ?? pmSplit?.accountId ?? '';
+  const rawPmAccountLabel = payload?.pagoMovilAccountLabel ?? pmSplit?.accountLabel ?? '';
+  const pagoMovilAccountId =
+    rawPmAccountId !== undefined && rawPmAccountId !== null
+      ? String(rawPmAccountId).trim()
+      : '';
+  let pagoMovilAccountLabel =
+    rawPmAccountLabel !== undefined && rawPmAccountLabel !== null
+      ? String(rawPmAccountLabel).trim()
+      : '';
+  if (pagoMovilAccountId && !pagoMovilAccountLabel) {
+    const matchedPm = Array.isArray(cfg.pagoMovilAccounts)
+      ? cfg.pagoMovilAccounts.find((a) => a && a.id === pagoMovilAccountId)
+      : null;
+    if (matchedPm?.label) {
+      pagoMovilAccountLabel = String(matchedPm.label).trim();
+    }
+  }
   let paymentRef = String(payload?.paymentRef ?? payload?.reference ?? '').trim();
 
   if (paymentMethod === 'mixto' && !paymentRef && paymentSplits.length > 0) {
@@ -657,16 +687,19 @@ export function computeSaleDraft(
     }
 
     if (paidUsd > 0) {
+      const initialMethod = String(payload?.initialPaymentMethod || 'efectivo_usd').trim();
       payments.push({
         id: makeId('pay_'),
         amountUsd: paidUsd,
         amountBs: safeRound2(paidUsd * rateApplied),
         rateApplied,
-        method: String(payload?.initialPaymentMethod || 'efectivo_usd'),
+        method: initialMethod || 'efectivo_usd',
         ref: paymentRef,
         notes: 'Abono inicial',
         recordedBy: user?.email || '',
         createdAt: nowIso,
+        ...(pagoMovilAccountId ? { accountId: pagoMovilAccountId } : {}),
+        ...(pagoMovilAccountLabel ? { accountLabel: pagoMovilAccountLabel } : {}),
       });
     }
   }
@@ -696,6 +729,8 @@ export function computeSaleDraft(
     rateUsed: rateApplied,
     totalBs,
     paymentMethod,
+    ...(pagoMovilAccountId ? { pagoMovilAccountId } : {}),
+    ...(pagoMovilAccountLabel ? { pagoMovilAccountLabel } : {}),
     paymentSplits,
     paymentRef,
     reference: paymentRef,
@@ -734,7 +769,14 @@ export function computeSaleDraft(
 
 export function applyDebtPaymentDraft(
   sale,
-  { amountUsd, method = 'efectivo_usd', ref = '', notes = '' } = {},
+  {
+    amountUsd,
+    method = 'efectivo_usd',
+    ref = '',
+    notes = '',
+    accountId = '',
+    accountLabel = '',
+  } = {},
   {
     settings = DEFAULT_SETTINGS,
     rateMode = 'bcv',
@@ -770,16 +812,36 @@ export function applyDebtPaymentDraft(
     posNum(sale.rateApplied, DEFAULT_SETTINGS.rateBcv),
   );
 
+  const cleanMethod = String(method || 'efectivo_usd').trim() || 'efectivo_usd';
+  const cleanAccountId =
+    cleanMethod === 'pago_movil' && accountId !== undefined && accountId !== null
+      ? String(accountId).trim()
+      : '';
+  let cleanAccountLabel =
+    cleanMethod === 'pago_movil' && accountLabel !== undefined && accountLabel !== null
+      ? String(accountLabel).trim()
+      : '';
+  if (cleanAccountId && !cleanAccountLabel) {
+    const matchedPm = Array.isArray(cfg.pagoMovilAccounts)
+      ? cfg.pagoMovilAccounts.find((a) => a && a.id === cleanAccountId)
+      : null;
+    if (matchedPm?.label) {
+      cleanAccountLabel = String(matchedPm.label).trim();
+    }
+  }
+
   const paymentRecord = {
     id: makeId('pay_'),
     amountUsd: appliedUsd,
     amountBs: safeRound2(appliedUsd * currentRate),
     rateApplied: currentRate,
-    method: String(method || 'efectivo_usd').trim(),
+    method: cleanMethod,
     ref: String(ref || '').trim(),
     notes: String(notes || '').trim(),
     recordedBy: user?.email || '',
     createdAt: nowIso,
+    ...(cleanAccountId ? { accountId: cleanAccountId } : {}),
+    ...(cleanAccountLabel ? { accountLabel: cleanAccountLabel } : {}),
   };
 
   const nextPayments = [...existingPayments, paymentRecord];
@@ -922,7 +984,12 @@ export function buildReceiptTextFromData(sale, settings = DEFAULT_SETTINGS, acti
   );
   lines.push(`Total Bs: ${formatBs(nonNegNum(sale.totalBs, sale.totalUsd * rate))}`);
 
+  const methodKey = String(sale.paymentMethod || '').toLowerCase().trim();
+  const pmAccountLabel = String(sale.pagoMovilAccountLabel || '').trim();
   let methodText = formatPaymentMethodLabel(sale.paymentMethod);
+  if (methodKey === 'pago_movil' && pmAccountLabel) {
+    methodText = `Pago Movil (${pmAccountLabel})`;
+  }
   const refText = sale.paymentRef || sale.reference || '';
   if (refText) methodText += ` (Ref: ${refText})`;
   lines.push(`Metodo de pago: ${methodText}`);
@@ -930,12 +997,13 @@ export function buildReceiptTextFromData(sale, settings = DEFAULT_SETTINGS, acti
   if (Array.isArray(sale.paymentSplits) && sale.paymentSplits.length > 0) {
     const splitParts = sale.paymentSplits
       .filter((sp) => nonNegNum(sp?.amountUsd, 0) > 0)
-      .map(
-        (sp) =>
-          `${formatPaymentMethodLabel(sp.method)}: ${formatUsd(nonNegNum(sp.amountUsd, 0))}${
-            sp.ref ? ` Ref ${sp.ref}` : ''
-          }`,
-      );
+      .map((sp) => {
+        const label = formatPaymentMethodLabel(sp.method);
+        const accSuffix = sp.accountLabel ? ` (${String(sp.accountLabel).trim()})` : '';
+        return `${label}${accSuffix}: ${formatUsd(nonNegNum(sp.amountUsd, 0))}${
+          sp.ref ? ` Ref ${sp.ref}` : ''
+        }`;
+      });
     if (splitParts.length > 0) {
       lines.push(`Detalle de pago: ${splitParts.join(' | ')}`);
     }
@@ -961,7 +1029,6 @@ export function buildReceiptTextFromData(sale, settings = DEFAULT_SETTINGS, acti
     lines.push(`Nota: ${noteText}`);
   }
 
-  const methodKey = String(sale.paymentMethod || '').toLowerCase().trim();
   const showPagoMovil =
     methodKey === 'pago_movil' ||
     methodKey === 'mixto' ||
@@ -2228,12 +2295,22 @@ export function StoreProvider({ children }) {
   );
 
   const registerDebtPayment = useCallback(
-    (saleId, { amountUsd, method = 'efectivo_usd', ref = '', notes = '' } = {}) => {
+    (
+      saleId,
+      {
+        amountUsd,
+        method = 'efectivo_usd',
+        ref = '',
+        notes = '',
+        accountId = '',
+        accountLabel = '',
+      } = {},
+    ) => {
       if (!saleId) return null;
       const sale = salesRef.current.find((s) => s.id === saleId);
       const updatedSale = applyDebtPaymentDraft(
         sale,
-        { amountUsd, method, ref, notes },
+        { amountUsd, method, ref, notes, accountId, accountLabel },
         { settings: settingsRef.current, rateMode, user },
       );
       if (!updatedSale) return null;
