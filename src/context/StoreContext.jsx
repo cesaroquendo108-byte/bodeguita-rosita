@@ -1,5 +1,6 @@
 import {
   createContext,
+  createElement,
   useContext,
   useState,
   useMemo,
@@ -15,6 +16,7 @@ import pb, {
   registerUser as pbRegisterUser,
   loginGoogle as pbLoginGoogle,
   logoutPB,
+  requestPasswordReset as pbRequestPasswordReset,
   fetchRole,
   listRoles as pbListRoles,
   setRole as pbSetRole,
@@ -24,6 +26,7 @@ import pb, {
   saveDataset,
   subscribeDatasets,
   pingPB,
+  uploadProductMedia as pbUploadProductMedia,
 } from '../lib/pocketbase.js';
 import {
   fetchBcvRate,
@@ -49,11 +52,14 @@ const LS_KEYS = {
   demo: 'piro_v1_demo',
 };
 
-const DEFAULT_SETTINGS = {
+export const DEFAULT_SETTINGS = {
   businessName: 'PiroControl',
   rif: '',
   phone: '',
   address: '',
+  pagoMovilBanco: '',
+  pagoMovilTelefono: '',
+  pagoMovilCedula: '',
   rateBcv: 940.77,
   rateParalelo: 1076.04,
   defaultRateMode: 'bcv',
@@ -89,6 +95,30 @@ function nonNegNum(value, fallback = 0) {
 
 function safeRound2(value) {
   return round2(num(value, 0));
+}
+
+export function normalizeSettings(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const merged = { ...DEFAULT_SETTINGS, ...src };
+  const whatsappFooter =
+    merged.whatsappFooter === undefined || merged.whatsappFooter === null
+      ? DEFAULT_SETTINGS.whatsappFooter
+      : String(merged.whatsappFooter).trim();
+  return {
+    ...merged,
+    businessName: String(merged.businessName || 'PiroControl').trim() || 'PiroControl',
+    rif: String(merged.rif || '').trim(),
+    phone: String(merged.phone || '').trim(),
+    address: String(merged.address || '').trim(),
+    pagoMovilBanco: String(merged.pagoMovilBanco || '').trim(),
+    pagoMovilTelefono: String(merged.pagoMovilTelefono || '').trim(),
+    pagoMovilCedula: String(merged.pagoMovilCedula || '').trim(),
+    rateBcv: posNum(merged.rateBcv, DEFAULT_SETTINGS.rateBcv),
+    rateParalelo: posNum(merged.rateParalelo, DEFAULT_SETTINGS.rateParalelo),
+    defaultRateMode: merged.defaultRateMode === 'paralelo' ? 'paralelo' : 'bcv',
+    rateUpdatedAt: String(merged.rateUpdatedAt || '').trim(),
+    whatsappFooter,
+  };
 }
 
 function normText(value) {
@@ -243,7 +273,7 @@ function mergePendingDataset(name, localData, serverData, deletedIds = []) {
   if (name === 'settings') {
     const srvObj = serverData && typeof serverData === 'object' ? serverData : {};
     const locObj = localData && typeof localData === 'object' ? localData : {};
-    return { ...DEFAULT_SETTINGS, ...srvObj, ...locObj };
+    return normalizeSettings({ ...srvObj, ...locObj });
   }
 
   if (Array.isArray(localData) && Array.isArray(serverData)) {
@@ -321,6 +351,616 @@ const PAYMENT_METHOD_LABELS = {
 function formatPaymentMethodLabel(method) {
   const key = String(method || '').toLowerCase().trim();
   return PAYMENT_METHOD_LABELS[key] || String(method || 'Efectivo USD');
+}
+
+export function normalizePaymentSplits(rawSplits, fallbackRate) {
+  if (!Array.isArray(rawSplits)) return [];
+  const rateDefault = posNum(fallbackRate, DEFAULT_SETTINGS.rateBcv);
+  const out = [];
+  for (const sp of rawSplits) {
+    if (!sp || typeof sp !== 'object') continue;
+    const method = String(sp.method || 'efectivo_usd').trim() || 'efectivo_usd';
+    const rawRate = posNum(sp.rateApplied ?? sp.rate, rateDefault);
+    const rateApplied = safeRound2(rawRate);
+    const hasUsd =
+      sp.amountUsd !== undefined && sp.amountUsd !== null && sp.amountUsd !== '';
+    const hasBs =
+      sp.amountBs !== undefined && sp.amountBs !== null && sp.amountBs !== '';
+    let amountUsd = hasUsd ? safeRound2(nonNegNum(sp.amountUsd, 0)) : 0;
+    let amountBs = hasBs ? safeRound2(nonNegNum(sp.amountBs, 0)) : 0;
+
+    if (amountUsd <= 0 && amountBs > 0 && rawRate > 0) {
+      amountUsd = safeRound2(amountBs / rawRate);
+    }
+    if (amountBs <= 0 && amountUsd > 0 && rawRate > 0) {
+      amountBs = safeRound2(amountUsd * rawRate);
+    }
+    if (amountUsd <= 0 && amountBs <= 0) continue;
+
+    out.push({
+      method,
+      amountUsd,
+      amountBs,
+      rateApplied,
+      ref: String(sp.ref ?? sp.reference ?? '').trim(),
+    });
+  }
+  return out;
+}
+
+function formatPagoMovilLines(cfg) {
+  const banco = String(cfg?.pagoMovilBanco || '').trim();
+  const telefono = String(cfg?.pagoMovilTelefono || '').trim();
+  const cedula = String(cfg?.pagoMovilCedula || '').trim();
+  if (!banco && !telefono && !cedula) return [];
+  const parts = [];
+  if (banco) parts.push(`Banco: ${banco}`);
+  if (telefono) parts.push(`Tel: ${telefono}`);
+  if (cedula) parts.push(`Doc: ${cedula}`);
+  return ['Datos Pago Movil:', parts.join(' | ')];
+}
+
+export function computeSaleDraft(
+  payload,
+  {
+    products = [],
+    sales = [],
+    customers = [],
+    settings = DEFAULT_SETTINGS,
+    rateMode = 'bcv',
+    user = null,
+    nowIso = new Date().toISOString(),
+  } = {},
+) {
+  const rawItems = Array.isArray(payload?.items) ? payload.items : [];
+  if (!rawItems.length) {
+    throw new Error('Agrega al menos un producto para registrar la venta.');
+  }
+
+  const productList = Array.isArray(products) ? products : [];
+  const salesList = Array.isArray(sales) ? sales : [];
+  const customerList = Array.isArray(customers) ? customers : [];
+  const cfg = normalizeSettings(settings);
+
+  const prodMap = new Map(productList.map((p) => [p.id, p]));
+  const stockCursor = new Map();
+  const lineItems = [];
+  const newMovements = [];
+
+  for (const rawItem of rawItems) {
+    const qty = nonNegNum(rawItem?.qty, 0);
+    if (qty <= 0) continue;
+
+    const prod = prodMap.get(rawItem?.productId);
+    if (!prod) {
+      throw new Error('Uno de los productos seleccionados ya no existe en inventario.');
+    }
+
+    const mode = rawItem?.mode === 'caja' ? 'caja' : 'unidad';
+    const unitsPerBox = Math.max(1, getUnitsPerBox(prod));
+    const factorUnidades = mode === 'caja' ? unitsPerBox : 1;
+    const unitsDeducted = qty * factorUnidades;
+
+    const overridePrice = rawItem?.customUnitPriceUsd ?? rawItem?.unitPriceUsd;
+    const hasCustomPrice =
+      overridePrice !== undefined &&
+      overridePrice !== null &&
+      overridePrice !== '';
+    const unitPriceUsd = hasCustomPrice
+      ? safeRound2(nonNegNum(overridePrice, 0))
+      : mode === 'caja'
+        ? getBoxPriceUsd(prod)
+        : getUnitPriceUsd(prod);
+
+    const lineTotalUsd = safeRound2(qty * unitPriceUsd);
+    const unitCostUsd = safeRound2(getUnitCostUsd(prod) * factorUnidades);
+
+    const currentStock = stockCursor.has(prod.id)
+      ? stockCursor.get(prod.id)
+      : num(prod.stockUnidades, 0);
+    const nextStock = Math.max(0, currentStock - unitsDeducted);
+    stockCursor.set(prod.id, nextStock);
+
+    const itemName = getProductName(prod);
+    lineItems.push({
+      productId: prod.id,
+      name: itemName,
+      productName: itemName,
+      foto: prod.foto || '',
+      category: prod.category || prod.categoria || '',
+      mode,
+      qty,
+      unidadesPorCaja: unitsPerBox,
+      factorUnidades,
+      unitsDeducted,
+      unitsDelta: unitsDeducted,
+      unitPriceUsd,
+      unitCostUsd,
+      subtotalUsd: lineTotalUsd,
+      lineTotalUsd,
+    });
+
+    newMovements.push({
+      id: makeId('mov_'),
+      productId: prod.id,
+      productName: itemName,
+      type: 'venta',
+      deltaUnits: nextStock - currentStock,
+      previousStock: currentStock,
+      newStock: nextStock,
+      reason: '',
+      userEmail: user?.email || '',
+      userName: user?.name || '',
+      createdAt: nowIso,
+    });
+  }
+
+  if (!lineItems.length) {
+    throw new Error('Las cantidades de la venta deben ser mayores a cero.');
+  }
+
+  let maxFolioNum = 0;
+  for (const s of salesList) {
+    const match = /^V-(\d+)$/i.exec(String(s?.folio || '').trim());
+    if (match) {
+      const val = parseInt(match[1], 10);
+      if (Number.isFinite(val) && val > maxFolioNum) maxFolioNum = val;
+    }
+  }
+  const nextFolioNum = Math.max(maxFolioNum + 1, salesList.length + 1);
+  const folio = `V-${String(nextFolioNum).padStart(4, '0')}`;
+
+  for (const m of newMovements) {
+    m.reason = `Venta ${folio}`;
+    m.folio = folio;
+  }
+
+  const subtotalUsd = safeRound2(
+    lineItems.reduce((sum, it) => sum + num(it.lineTotalUsd, 0), 0),
+  );
+  const discountUsd = safeRound2(
+    Math.min(subtotalUsd, nonNegNum(payload?.discountUsd, 0)),
+  );
+  const totalUsd = safeRound2(Math.max(0, subtotalUsd - discountUsd));
+
+  const usedRateMode =
+    payload?.rateMode === 'paralelo' ||
+    (payload?.rateMode !== 'bcv' && rateMode === 'paralelo')
+      ? 'paralelo'
+      : 'bcv';
+  const defaultForMode =
+    usedRateMode === 'paralelo'
+      ? posNum(cfg.rateParalelo, DEFAULT_SETTINGS.rateParalelo)
+      : posNum(cfg.rateBcv, DEFAULT_SETTINGS.rateBcv);
+  const rateApplied = posNum(
+    payload?.customRate ?? payload?.rate ?? payload?.rateUsed,
+    defaultForMode,
+  );
+  const totalBs = safeRound2(totalUsd * rateApplied);
+
+  const paymentMethod = String(payload?.paymentMethod || 'efectivo_usd').trim();
+  const isFiado = paymentMethod === 'fiado';
+  const paymentSplits =
+    paymentMethod === 'mixto'
+      ? normalizePaymentSplits(payload?.paymentSplits, rateApplied)
+      : [];
+  let paymentRef = String(payload?.paymentRef ?? payload?.reference ?? '').trim();
+
+  if (paymentMethod === 'mixto' && !paymentRef && paymentSplits.length > 0) {
+    const refParts = paymentSplits
+      .filter((sp) => sp.ref)
+      .map((sp) => `${formatPaymentMethodLabel(sp.method)}: ${sp.ref}`);
+    if (refParts.length > 0) {
+      paymentRef = refParts.join(' | ');
+    }
+  }
+
+  const receivedUsd = safeRound2(nonNegNum(payload?.receivedUsd, 0));
+  const changeUsd = safeRound2(nonNegNum(payload?.changeUsd, 0));
+  const changeBs = safeRound2(
+    nonNegNum(payload?.changeBs, changeUsd > 0 ? changeUsd * rateApplied : 0),
+  );
+  const saleNotes = String(payload?.notes ?? payload?.note ?? '').trim();
+
+  let paidUsd = totalUsd;
+  let balanceDueUsd = 0;
+  let status = 'pagada';
+  const payments = [];
+
+  if (isFiado) {
+    const rawPaid = nonNegNum(payload?.paidUsd, 0);
+    paidUsd = safeRound2(Math.min(totalUsd, rawPaid));
+    balanceDueUsd = safeRound2(Math.max(0, totalUsd - paidUsd));
+    if (balanceDueUsd <= 0.009) {
+      balanceDueUsd = 0;
+      paidUsd = totalUsd;
+      status = 'fiado_pagado';
+    } else {
+      status = 'fiado_pendiente';
+    }
+
+    if (paidUsd > 0) {
+      payments.push({
+        id: makeId('pay_'),
+        amountUsd: paidUsd,
+        amountBs: safeRound2(paidUsd * rateApplied),
+        rateApplied,
+        method: String(payload?.initialPaymentMethod || 'efectivo_usd'),
+        ref: paymentRef,
+        notes: 'Abono inicial',
+        recordedBy: user?.email || '',
+        createdAt: nowIso,
+      });
+    }
+  }
+
+  const customerId = String(payload?.customerId || '').trim();
+  let customerName = String(payload?.customerName || '').trim();
+  let customerPhone = String(payload?.customerPhone || '').trim();
+
+  if (customerId) {
+    const existingCus = customerList.find((c) => c.id === customerId);
+    if (existingCus) {
+      if (!customerName) customerName = existingCus.name || '';
+      if (!customerPhone) customerPhone = existingCus.phone || '';
+    }
+  }
+
+  const sale = {
+    id: makeId('sale_'),
+    folio,
+    items: lineItems,
+    subtotalUsd,
+    discountUsd,
+    totalUsd,
+    rateMode: usedRateMode,
+    rateApplied,
+    rate: rateApplied,
+    rateUsed: rateApplied,
+    totalBs,
+    paymentMethod,
+    paymentSplits,
+    paymentRef,
+    reference: paymentRef,
+    receivedUsd,
+    changeUsd,
+    changeBs,
+    paidUsd,
+    balanceDueUsd,
+    balanceUsd: balanceDueUsd,
+    payments,
+    status,
+    customerId,
+    customerName,
+    customerPhone,
+    notes: saleNotes,
+    note: saleNotes,
+    sellerEmail: user?.email || '',
+    sellerName: user?.name || '',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  const nextProducts = productList.map((p) =>
+    stockCursor.has(p.id)
+      ? { ...p, stockUnidades: stockCursor.get(p.id), updatedAt: nowIso }
+      : p,
+  );
+
+  return {
+    sale,
+    nextProducts,
+    movements: newMovements,
+    stockUpdates: Object.fromEntries(stockCursor),
+  };
+}
+
+export function applyDebtPaymentDraft(
+  sale,
+  { amountUsd, method = 'efectivo_usd', ref = '', notes = '' } = {},
+  {
+    settings = DEFAULT_SETTINGS,
+    rateMode = 'bcv',
+    user = null,
+    nowIso = new Date().toISOString(),
+  } = {},
+) {
+  if (!sale || sale.status === 'anulada') return null;
+
+  const enteredUsd = safeRound2(nonNegNum(amountUsd, 0));
+  if (enteredUsd <= 0) {
+    throw new Error('El monto del abono debe ser mayor a cero.');
+  }
+
+  const totalUsd = safeRound2(nonNegNum(sale.totalUsd, 0));
+  const existingPayments = Array.isArray(sale.payments) ? sale.payments : [];
+  const sumExistingPayments = safeRound2(
+    existingPayments.reduce((acc, p) => acc + nonNegNum(p?.amountUsd, 0), 0),
+  );
+  const baseUnrecordedPaid = safeRound2(
+    Math.max(0, nonNegNum(sale.paidUsd, 0) - sumExistingPayments),
+  );
+  const currentBalance = safeRound2(
+    Math.max(0, totalUsd - (baseUnrecordedPaid + sumExistingPayments)),
+  );
+
+  const appliedUsd =
+    currentBalance > 0 ? safeRound2(Math.min(enteredUsd, currentBalance)) : enteredUsd;
+
+  const cfg = normalizeSettings(settings);
+  const currentRate = posNum(
+    rateMode === 'paralelo' ? cfg.rateParalelo : cfg.rateBcv,
+    posNum(sale.rateApplied, DEFAULT_SETTINGS.rateBcv),
+  );
+
+  const paymentRecord = {
+    id: makeId('pay_'),
+    amountUsd: appliedUsd,
+    amountBs: safeRound2(appliedUsd * currentRate),
+    rateApplied: currentRate,
+    method: String(method || 'efectivo_usd').trim(),
+    ref: String(ref || '').trim(),
+    notes: String(notes || '').trim(),
+    recordedBy: user?.email || '',
+    createdAt: nowIso,
+  };
+
+  const nextPayments = [...existingPayments, paymentRecord];
+  const nextPaidUsd = safeRound2(
+    Math.min(
+      totalUsd,
+      baseUnrecordedPaid +
+        nextPayments.reduce((acc, p) => acc + nonNegNum(p?.amountUsd, 0), 0),
+    ),
+  );
+  let nextBalanceDueUsd = safeRound2(Math.max(0, totalUsd - nextPaidUsd));
+  let nextStatus = 'fiado_pendiente';
+
+  if (nextBalanceDueUsd <= 0.01) {
+    nextBalanceDueUsd = 0;
+    nextStatus = 'fiado_pagado';
+  }
+
+  return {
+    ...sale,
+    payments: nextPayments,
+    paidUsd: nextStatus === 'fiado_pagado' ? totalUsd : nextPaidUsd,
+    balanceDueUsd: nextBalanceDueUsd,
+    balanceUsd: nextBalanceDueUsd,
+    status: nextStatus,
+    updatedAt: nowIso,
+  };
+}
+
+export function restoreStockFromVoid(
+  sale,
+  products = [],
+  { reason = '', user = null, nowIso = new Date().toISOString() } = {},
+) {
+  if (!sale || sale.status === 'anulada') return null;
+
+  const productList = Array.isArray(products) ? products : [];
+  const prodMap = new Map(productList.map((p) => [p.id, p]));
+  const stockCursor = new Map();
+  const restoreMovements = [];
+
+  for (const item of Array.isArray(sale.items) ? sale.items : []) {
+    const unitsToRestore =
+      nonNegNum(item?.unitsDeducted, 0) ||
+      nonNegNum(item?.qty, 0) * Math.max(1, num(item?.factorUnidades, 1));
+    if (unitsToRestore <= 0) continue;
+
+    const prod = prodMap.get(item.productId);
+    if (!prod) continue;
+
+    const currentStock = stockCursor.has(prod.id)
+      ? stockCursor.get(prod.id)
+      : num(prod.stockUnidades, 0);
+    const nextStock = currentStock + unitsToRestore;
+    stockCursor.set(prod.id, nextStock);
+
+    restoreMovements.push({
+      id: makeId('mov_'),
+      productId: prod.id,
+      productName: getProductName(prod),
+      type: 'anulacion',
+      deltaUnits: unitsToRestore,
+      previousStock: currentStock,
+      newStock: nextStock,
+      reason: `Anulacion ${sale.folio || sale.id}${reason ? `: ${reason}` : ''}`,
+      folio: sale.folio || '',
+      userEmail: user?.email || '',
+      userName: user?.name || '',
+      createdAt: nowIso,
+    });
+  }
+
+  const updatedSale = {
+    ...sale,
+    status: 'anulada',
+    cancelReason: String(reason || '').trim(),
+    cancelledAt: nowIso,
+    cancelledBy: user?.email || '',
+    updatedAt: nowIso,
+  };
+
+  const nextProducts = productList.map((p) =>
+    stockCursor.has(p.id)
+      ? { ...p, stockUnidades: stockCursor.get(p.id), updatedAt: nowIso }
+      : p,
+  );
+
+  return {
+    sale: updatedSale,
+    nextProducts,
+    movements: restoreMovements,
+    restoredCount: stockCursor.size,
+  };
+}
+
+export function buildReceiptTextFromData(sale, settings = DEFAULT_SETTINGS, activeRate) {
+  if (!sale) return '';
+  const cfg = normalizeSettings(settings);
+  const businessTitle = String(cfg.businessName || 'PiroControl').trim().toUpperCase();
+  const divider = '----------------------------------------';
+  const lines = [businessTitle];
+
+  if (cfg.rif) lines.push(`RIF: ${cfg.rif}`);
+  if (cfg.phone) lines.push(`Tel: ${cfg.phone}`);
+  if (cfg.address) lines.push(cfg.address);
+
+  lines.push(divider);
+  lines.push(`COMPROBANTE DE VENTA: ${sale.folio || sale.id}`);
+  if (sale.status === 'anulada') lines.push('ESTADO: ANULADA');
+  lines.push(`Fecha: ${formatDateTimeShort(sale.createdAt)}`);
+  lines.push(
+    `Cliente: ${sale.customerName || 'Cliente general'}${
+      sale.customerPhone ? ` (${sale.customerPhone})` : ''
+    }`,
+  );
+  lines.push(divider);
+
+  const items = Array.isArray(sale.items) ? sale.items : [];
+  for (const item of items) {
+    const qty = nonNegNum(item.qty ?? item.quantity, 0);
+    const modeLabel = item.mode === 'caja' ? 'caja' : 'unidad';
+    const name = String(item.productName || item.name || 'Producto').trim();
+    const lineTotal = formatUsd(nonNegNum(item.lineTotalUsd ?? item.subtotalUsd, 0));
+    lines.push(`${qty} x ${modeLabel} ${name} - ${lineTotal}`);
+  }
+
+  lines.push(divider);
+  lines.push(`Subtotal: ${formatUsd(nonNegNum(sale.subtotalUsd, sale.totalUsd))}`);
+  if (nonNegNum(sale.discountUsd, 0) > 0) {
+    lines.push(`Descuento: -${formatUsd(nonNegNum(sale.discountUsd, 0))}`);
+  }
+  lines.push(`Total USD: ${formatUsd(nonNegNum(sale.totalUsd, 0))}`);
+
+  const rate = posNum(
+    sale.rateApplied ?? sale.rate ?? sale.rateUsed,
+    posNum(activeRate, cfg.rateBcv),
+  );
+  lines.push(
+    `Tasa aplicada (${sale.rateMode === 'paralelo' ? 'Paralelo' : 'BCV'}): ${formatBs(rate)} / USD`,
+  );
+  lines.push(`Total Bs: ${formatBs(nonNegNum(sale.totalBs, sale.totalUsd * rate))}`);
+
+  let methodText = formatPaymentMethodLabel(sale.paymentMethod);
+  const refText = sale.paymentRef || sale.reference || '';
+  if (refText) methodText += ` (Ref: ${refText})`;
+  lines.push(`Metodo de pago: ${methodText}`);
+
+  if (Array.isArray(sale.paymentSplits) && sale.paymentSplits.length > 0) {
+    const splitParts = sale.paymentSplits
+      .filter((sp) => nonNegNum(sp?.amountUsd, 0) > 0)
+      .map(
+        (sp) =>
+          `${formatPaymentMethodLabel(sp.method)}: ${formatUsd(nonNegNum(sp.amountUsd, 0))}${
+            sp.ref ? ` Ref ${sp.ref}` : ''
+          }`,
+      );
+    if (splitParts.length > 0) {
+      lines.push(`Detalle de pago: ${splitParts.join(' | ')}`);
+    }
+  }
+
+  if (nonNegNum(sale.changeUsd, 0) > 0) {
+    const chUsd = nonNegNum(sale.changeUsd, 0);
+    const chBs = nonNegNum(sale.changeBs, safeRound2(chUsd * rate));
+    lines.push(`Vuelto: ${formatUsd(chUsd)} (${formatBs(chBs)})`);
+  }
+
+  const dueUsd = nonNegNum(sale.balanceDueUsd ?? sale.balanceUsd, 0);
+  if (sale.paymentMethod === 'fiado' || dueUsd > 0.009) {
+    lines.push(divider);
+    lines.push(`Abonado: ${formatUsd(nonNegNum(sale.paidUsd, 0))}`);
+    lines.push(
+      `Saldo pendiente: ${formatUsd(dueUsd)} (${formatBs(safeRound2(dueUsd * rate))})`,
+    );
+  }
+
+  const noteText = sale.notes || sale.note || '';
+  if (noteText) {
+    lines.push(`Nota: ${noteText}`);
+  }
+
+  const methodKey = String(sale.paymentMethod || '').toLowerCase().trim();
+  const showPagoMovil =
+    methodKey === 'pago_movil' ||
+    methodKey === 'mixto' ||
+    methodKey === 'fiado' ||
+    dueUsd > 0.009;
+  const pagoMovilLines = showPagoMovil ? formatPagoMovilLines(cfg) : [];
+  if (pagoMovilLines.length > 0) {
+    lines.push(divider);
+    lines.push(...pagoMovilLines);
+  }
+
+  lines.push(divider);
+  lines.push(
+    String(cfg.whatsappFooter || cfg.receiptFooter || 'Gracias por su compra.').trim(),
+  );
+  return lines.join('\n');
+}
+
+export function buildDebtReminderTextFromData(
+  customerDebt,
+  settings = DEFAULT_SETTINGS,
+  activeRate,
+) {
+  if (!customerDebt) return '';
+  const cfg = normalizeSettings(settings);
+  const businessName = String(cfg.businessName || 'PiroControl').trim();
+  const customerName = String(customerDebt.customerName || 'estimado cliente').trim();
+  const salesList = Array.isArray(customerDebt.sales)
+    ? customerDebt.sales
+    : customerDebt.folio
+      ? [customerDebt]
+      : [];
+
+  const rate = posNum(activeRate, posNum(cfg.rateBcv, DEFAULT_SETTINGS.rateBcv));
+  let totalDueUsd = 0;
+
+  const invoiceLines = salesList.map((s) => {
+    const due = safeRound2(nonNegNum(s?.balanceDueUsd ?? s?.balanceUsd, 0));
+    totalDueUsd = safeRound2(totalDueUsd + due);
+    const dueBs = safeRound2(due * rate);
+    const folio = s?.folio || s?.id || 'Nota';
+    const fecha = formatDateShort(s?.createdAt);
+    return `- ${folio} (${fecha}): pendiente ${formatUsd(due)} (${formatBs(dueBs)})`;
+  });
+
+  if (invoiceLines.length === 0) {
+    totalDueUsd = safeRound2(nonNegNum(customerDebt.totalDueUsd, 0));
+  }
+  const totalDueBs = safeRound2(totalDueUsd * rate);
+
+  const lines = [
+    `Estimado/a ${customerName}, le saludamos cordialmente de ${businessName}.`,
+    '',
+    'Le compartimos el detalle de su saldo pendiente a la fecha:',
+    ...(invoiceLines.length > 0
+      ? invoiceLines
+      : [`- Saldo acumulado: ${formatUsd(totalDueUsd)} (${formatBs(totalDueBs)})`]),
+    '',
+    `Total pendiente: ${formatUsd(totalDueUsd)}`,
+    `Equivalente al dia (tasa ${formatBs(rate)}): ${formatBs(totalDueBs)}`,
+  ];
+
+  const pagoMovilLines = formatPagoMovilLines(cfg);
+  if (pagoMovilLines.length > 0) {
+    lines.push('');
+    lines.push(...pagoMovilLines);
+  }
+
+  lines.push('');
+  lines.push('Quedamos atentos para coordinar su pago. Muchas gracias.');
+
+  if (cfg.phone) {
+    lines.push(`Contacto: ${cfg.phone}`);
+  }
+
+  return lines.join('\n');
 }
 
 function useDatasetSync({
@@ -431,7 +1071,7 @@ export function StoreProvider({ children }) {
   });
   const [settings, setSettingsState] = useState(() => {
     const stored = readLocal(LS_KEYS.settings, null);
-    return { ...DEFAULT_SETTINGS, ...(stored && typeof stored === 'object' ? stored : {}) };
+    return normalizeSettings(stored);
   });
 
   const [pendingSync, setPendingSyncState] = useState(() =>
@@ -630,10 +1270,7 @@ export function StoreProvider({ children }) {
   const commitSettings = useCallback((nextOrUpdater) => {
     const nextRaw =
       typeof nextOrUpdater === 'function' ? nextOrUpdater(settingsRef.current) : nextOrUpdater;
-    const next = {
-      ...DEFAULT_SETTINGS,
-      ...(nextRaw && typeof nextRaw === 'object' ? nextRaw : {}),
-    };
+    const next = normalizeSettings(nextRaw);
     settingsRef.current = next;
     writeLocal(LS_KEYS.settings, next);
     setSettingsState(next);
@@ -831,21 +1468,18 @@ export function StoreProvider({ children }) {
             } else if (serverVal !== undefined && serverVal !== null) {
               let nextVal = serverVal;
               if (name === 'settings') {
-                nextVal = {
-                  ...DEFAULT_SETTINGS,
-                  ...(serverVal && typeof serverVal === 'object' ? serverVal : {}),
-                };
+                nextVal = normalizeSettings(serverVal);
                 const freshBcv = latestFetchedBcvRef.current;
                 if (
                   freshBcv &&
                   freshBcv.rate > 0 &&
                   freshBcv.rate !== num(nextVal.rateBcv, 0)
                 ) {
-                  nextVal = {
+                  nextVal = normalizeSettings({
                     ...nextVal,
                     rateBcv: freshBcv.rate,
                     rateUpdatedAt: freshBcv.updatedAt,
-                  };
+                  });
                   await saveDataset(ORG_ID, 'settings', nextVal);
                 }
               }
@@ -860,12 +1494,11 @@ export function StoreProvider({ children }) {
                 seedVal = cloneInitialCatalog();
               } else if (name === 'settings') {
                 const freshBcv = latestFetchedBcvRef.current;
-                seedVal = {
-                  ...DEFAULT_SETTINGS,
-                  ...(freshBcv && freshBcv.rate > 0
+                seedVal = normalizeSettings(
+                  freshBcv && freshBcv.rate > 0
                     ? { rateBcv: freshBcv.rate, rateUpdatedAt: freshBcv.updatedAt }
-                    : {}),
-                };
+                    : {},
+                );
               } else {
                 seedVal = [];
               }
@@ -930,12 +1563,7 @@ export function StoreProvider({ children }) {
           if (!commit) return;
 
           const incomingNormalized =
-            name === 'settings'
-              ? {
-                  ...DEFAULT_SETTINGS,
-                  ...(data && typeof data === 'object' ? data : {}),
-                }
-              : data;
+            name === 'settings' ? normalizeSettings(data) : data;
 
           const incomingJson = JSON.stringify(incomingNormalized);
           if (incomingJson === lastRemoteJsonRef.current[name]) {
@@ -1141,6 +1769,32 @@ export function StoreProvider({ children }) {
     if (!hasCloudAccess) return false;
     return hydrateFromCloud();
   }, [hasCloudAccess, hydrateFromCloud]);
+
+  const requestPasswordReset = useCallback(async (email) => {
+    setLoading(true);
+    try {
+      return await pbRequestPasswordReset(email);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const uploadProductMedia = useCallback(
+    async (fileOrBlob, dataUrlFallback = '', productId = '') => {
+      if (!fileOrBlob) return dataUrlFallback ?? '';
+      if (isDemo || !pbAuth || !online) {
+        return dataUrlFallback ?? '';
+      }
+      try {
+        const uploadedUrl = await pbUploadProductMedia(fileOrBlob, productId);
+        return uploadedUrl || (dataUrlFallback ?? '');
+      } catch (err) {
+        console.warn('uploadProductMedia fallback local:', err?.message || err);
+        return dataUrlFallback ?? '';
+      }
+    },
+    [isDemo, pbAuth, online],
+  );
 
   // ---- Catalogo e Inventario ----
   const addProduct = useCallback(
@@ -1405,241 +2059,39 @@ export function StoreProvider({ children }) {
   // ---- Ventas / POS ----
   const createSale = useCallback(
     (payload) => {
-      const rawItems = Array.isArray(payload?.items) ? payload.items : [];
-      if (!rawItems.length) {
-        throw new Error('Agrega al menos un producto para registrar la venta.');
-      }
+      const draft = computeSaleDraft(payload, {
+        products: productsRef.current,
+        sales: salesRef.current,
+        customers: customersRef.current,
+        settings: settingsRef.current,
+        rateMode,
+        user,
+      });
 
-      const nowIso = new Date().toISOString();
-      const prodMap = new Map(productsRef.current.map((p) => [p.id, p]));
-      const stockCursor = new Map();
-      const lineItems = [];
-      const newMovements = [];
-
-      for (const rawItem of rawItems) {
-        const qty = nonNegNum(rawItem?.qty, 0);
-        if (qty <= 0) continue;
-
-        const prod = prodMap.get(rawItem?.productId);
-        if (!prod) {
-          throw new Error('Uno de los productos seleccionados ya no existe en inventario.');
-        }
-
-        const mode = rawItem?.mode === 'caja' ? 'caja' : 'unidad';
-        const unitsPerBox = Math.max(1, getUnitsPerBox(prod));
-        const factorUnidades = mode === 'caja' ? unitsPerBox : 1;
-        const unitsDeducted = qty * factorUnidades;
-
-        const overridePrice = rawItem?.customUnitPriceUsd ?? rawItem?.unitPriceUsd;
-        const hasCustomPrice =
-          overridePrice !== undefined &&
-          overridePrice !== null &&
-          overridePrice !== '';
-        const unitPriceUsd = hasCustomPrice
-          ? safeRound2(nonNegNum(overridePrice, 0))
-          : mode === 'caja'
-            ? getBoxPriceUsd(prod)
-            : getUnitPriceUsd(prod);
-
-        const lineTotalUsd = safeRound2(qty * unitPriceUsd);
-        const unitCostUsd = safeRound2(getUnitCostUsd(prod) * factorUnidades);
-
-        const currentStock = stockCursor.has(prod.id)
-          ? stockCursor.get(prod.id)
-          : num(prod.stockUnidades, 0);
-        const nextStock = Math.max(0, currentStock - unitsDeducted);
-        stockCursor.set(prod.id, nextStock);
-
-        const itemName = getProductName(prod);
-        lineItems.push({
-          productId: prod.id,
-          name: itemName,
-          productName: itemName,
-          foto: prod.foto || '',
-          category: prod.category || prod.categoria || '',
-          mode,
-          qty,
-          unidadesPorCaja: unitsPerBox,
-          factorUnidades,
-          unitsDeducted,
-          unitsDelta: unitsDeducted,
-          unitPriceUsd,
-          unitCostUsd,
-          subtotalUsd: lineTotalUsd,
-          lineTotalUsd,
-        });
-
-        newMovements.push({
-          id: makeId('mov_'),
-          productId: prod.id,
-          productName: getProductName(prod),
-          type: 'venta',
-          deltaUnits: nextStock - currentStock,
-          previousStock: currentStock,
-          newStock: nextStock,
-          reason: '',
-          userEmail: user?.email || '',
-          userName: user?.name || '',
-          createdAt: nowIso,
-        });
-      }
-
-      if (!lineItems.length) {
-        throw new Error('Las cantidades de la venta deben ser mayores a cero.');
-      }
-
-      // Folio secuencial legible: V-0001, V-0002, ...
-      let maxFolioNum = 0;
-      for (const s of salesRef.current) {
-        const match = /^V-(\d+)$/i.exec(String(s?.folio || '').trim());
-        if (match) {
-          const val = parseInt(match[1], 10);
-          if (Number.isFinite(val) && val > maxFolioNum) maxFolioNum = val;
-        }
-      }
-      const nextFolioNum = Math.max(maxFolioNum + 1, salesRef.current.length + 1);
-      const folio = `V-${String(nextFolioNum).padStart(4, '0')}`;
-
-      for (const m of newMovements) {
-        m.reason = `Venta ${folio}`;
-        m.folio = folio;
-      }
-
-      const subtotalUsd = safeRound2(
-        lineItems.reduce((sum, it) => sum + num(it.lineTotalUsd, 0), 0),
-      );
-      const discountUsd = safeRound2(
-        Math.min(subtotalUsd, nonNegNum(payload?.discountUsd, 0)),
-      );
-      const totalUsd = safeRound2(Math.max(0, subtotalUsd - discountUsd));
-
-      const usedRateMode =
-        payload?.rateMode === 'paralelo' ||
-        (payload?.rateMode !== 'bcv' && rateMode === 'paralelo')
-          ? 'paralelo'
-          : 'bcv';
-      const defaultForMode =
-        usedRateMode === 'paralelo'
-          ? posNum(settingsRef.current.rateParalelo, 1076.04)
-          : posNum(settingsRef.current.rateBcv, 940.77);
-      const rateApplied = posNum(
-        payload?.customRate ?? payload?.rate ?? payload?.rateUsed,
-        defaultForMode,
-      );
-      const totalBs = safeRound2(totalUsd * rateApplied);
-
-      const paymentMethod = String(payload?.paymentMethod || 'efectivo_usd').trim();
-      const isFiado = paymentMethod === 'fiado';
-      const paymentRef = String(payload?.paymentRef ?? payload?.reference ?? '').trim();
-      const paymentSplits = Array.isArray(payload?.paymentSplits)
-        ? payload.paymentSplits
-        : [];
-      const receivedUsd = safeRound2(nonNegNum(payload?.receivedUsd, 0));
-      const changeUsd = safeRound2(nonNegNum(payload?.changeUsd, 0));
-      const changeBs = safeRound2(
-        nonNegNum(payload?.changeBs, changeUsd > 0 ? changeUsd * rateApplied : 0),
-      );
-      const saleNotes = String(payload?.notes ?? payload?.note ?? '').trim();
-
-      let paidUsd = totalUsd;
-      let balanceDueUsd = 0;
-      let status = 'pagada';
-      const payments = [];
-
-      if (isFiado) {
-        const rawPaid = nonNegNum(payload?.paidUsd, 0);
-        paidUsd = safeRound2(Math.min(totalUsd, rawPaid));
-        balanceDueUsd = safeRound2(Math.max(0, totalUsd - paidUsd));
-        if (balanceDueUsd <= 0.009) {
-          balanceDueUsd = 0;
-          paidUsd = totalUsd;
-          status = 'fiado_pagado';
-        } else {
-          status = 'fiado_pendiente';
-        }
-
-        if (paidUsd > 0) {
-          payments.push({
-            id: makeId('pay_'),
-            amountUsd: paidUsd,
-            amountBs: safeRound2(paidUsd * rateApplied),
-            rateApplied,
-            method: String(payload?.initialPaymentMethod || 'efectivo_usd'),
-            ref: paymentRef,
-            notes: 'Abono inicial',
-            recordedBy: user?.email || '',
-            createdAt: nowIso,
-          });
-        }
-      }
-
-      let customerId = String(payload?.customerId || '').trim();
-      let customerName = String(payload?.customerName || '').trim();
-      let customerPhone = String(payload?.customerPhone || '').trim();
-
-      if (customerId) {
-        const existingCus = customersRef.current.find((c) => c.id === customerId);
-        if (existingCus) {
-          if (!customerName) customerName = existingCus.name || '';
-          if (!customerPhone) customerPhone = existingCus.phone || '';
-        }
-      } else if (customerName && isFiado) {
+      let finalSale = draft.sale;
+      if (
+        finalSale.paymentMethod === 'fiado' &&
+        !finalSale.customerId &&
+        finalSale.customerName
+      ) {
         const createdOrFound = addCustomer({
-          name: customerName,
-          phone: customerPhone,
+          name: finalSale.customerName,
+          phone: finalSale.customerPhone,
         });
         if (createdOrFound) {
-          customerId = createdOrFound.id;
-          customerName = createdOrFound.name;
-          customerPhone = createdOrFound.phone || customerPhone;
+          finalSale = {
+            ...finalSale,
+            customerId: createdOrFound.id,
+            customerName: createdOrFound.name,
+            customerPhone: createdOrFound.phone || finalSale.customerPhone,
+          };
         }
       }
 
-      const sale = {
-        id: makeId('sale_'),
-        folio,
-        items: lineItems,
-        subtotalUsd,
-        discountUsd,
-        totalUsd,
-        rateMode: usedRateMode,
-        rateApplied,
-        rate: rateApplied,
-        rateUsed: rateApplied,
-        totalBs,
-        paymentMethod,
-        paymentSplits,
-        paymentRef,
-        reference: paymentRef,
-        receivedUsd,
-        changeUsd,
-        changeBs,
-        paidUsd,
-        balanceDueUsd,
-        balanceUsd: balanceDueUsd,
-        payments,
-        status,
-        customerId,
-        customerName,
-        customerPhone,
-        notes: saleNotes,
-        note: saleNotes,
-        sellerEmail: user?.email || '',
-        sellerName: user?.name || '',
-        createdAt: nowIso,
-        updatedAt: nowIso,
-      };
-
       // Deduccion atomica de inventario + registro de movimientos + venta
-      commitProducts((prev) =>
-        prev.map((p) =>
-          stockCursor.has(p.id)
-            ? { ...p, stockUnidades: stockCursor.get(p.id), updatedAt: nowIso }
-            : p,
-        ),
-      );
-      commitMovements((prev) => [...newMovements, ...prev]);
-      commitSales((prev) => [sale, ...prev]);
+      commitProducts(draft.nextProducts);
+      commitMovements((prev) => [...draft.movements, ...prev]);
+      commitSales((prev) => [finalSale, ...prev]);
 
       if (pbAuth && (!online || !connected)) {
         markDirty('products');
@@ -1647,7 +2099,7 @@ export function StoreProvider({ children }) {
         markDirty('sales');
       }
 
-      return sale;
+      return finalSale;
     },
     [
       rateMode,
@@ -1667,74 +2119,24 @@ export function StoreProvider({ children }) {
     (saleId, reason = '') => {
       if (!saleId) return null;
       const sale = salesRef.current.find((s) => s.id === saleId);
-      if (!sale || sale.status === 'anulada') return null;
+      const result = restoreStockFromVoid(sale, productsRef.current, { reason, user });
+      if (!result) return null;
 
-      const nowIso = new Date().toISOString();
-      const prodMap = new Map(productsRef.current.map((p) => [p.id, p]));
-      const stockCursor = new Map();
-      const restoreMovements = [];
-
-      for (const item of Array.isArray(sale.items) ? sale.items : []) {
-        const unitsToRestore =
-          nonNegNum(item?.unitsDeducted, 0) ||
-          nonNegNum(item?.qty, 0) * Math.max(1, num(item?.factorUnidades, 1));
-        if (unitsToRestore <= 0) continue;
-
-        const prod = prodMap.get(item.productId);
-        if (!prod) continue;
-
-        const currentStock = stockCursor.has(prod.id)
-          ? stockCursor.get(prod.id)
-          : num(prod.stockUnidades, 0);
-        const nextStock = currentStock + unitsToRestore;
-        stockCursor.set(prod.id, nextStock);
-
-        restoreMovements.push({
-          id: makeId('mov_'),
-          productId: prod.id,
-          productName: getProductName(prod),
-          type: 'anulacion',
-          deltaUnits: unitsToRestore,
-          previousStock: currentStock,
-          newStock: nextStock,
-          reason: `Anulacion ${sale.folio || sale.id}${reason ? `: ${reason}` : ''}`,
-          folio: sale.folio || '',
-          userEmail: user?.email || '',
-          userName: user?.name || '',
-          createdAt: nowIso,
-        });
+      if (result.restoredCount > 0) {
+        commitProducts(result.nextProducts);
       }
-
-      const updatedSale = {
-        ...sale,
-        status: 'anulada',
-        cancelReason: String(reason || '').trim(),
-        cancelledAt: nowIso,
-        cancelledBy: user?.email || '',
-        updatedAt: nowIso,
-      };
-
-      if (stockCursor.size > 0) {
-        commitProducts((prev) =>
-          prev.map((p) =>
-            stockCursor.has(p.id)
-              ? { ...p, stockUnidades: stockCursor.get(p.id), updatedAt: nowIso }
-              : p,
-          ),
-        );
+      if (result.movements.length > 0) {
+        commitMovements((prev) => [...result.movements, ...prev]);
       }
-      if (restoreMovements.length > 0) {
-        commitMovements((prev) => [...restoreMovements, ...prev]);
-      }
-      commitSales((prev) => prev.map((s) => (s.id === saleId ? updatedSale : s)));
+      commitSales((prev) => prev.map((s) => (s.id === saleId ? result.sale : s)));
 
       if (pbAuth && (!online || !connected)) {
-        if (stockCursor.size > 0) markDirty('products');
-        if (restoreMovements.length > 0) markDirty('movements');
+        if (result.restoredCount > 0) markDirty('products');
+        if (result.movements.length > 0) markDirty('movements');
         markDirty('sales');
       }
 
-      return updatedSale;
+      return result.sale;
     },
     [
       user,
@@ -1752,73 +2154,12 @@ export function StoreProvider({ children }) {
     (saleId, { amountUsd, method = 'efectivo_usd', ref = '', notes = '' } = {}) => {
       if (!saleId) return null;
       const sale = salesRef.current.find((s) => s.id === saleId);
-      if (!sale || sale.status === 'anulada') return null;
-
-      const enteredUsd = safeRound2(nonNegNum(amountUsd, 0));
-      if (enteredUsd <= 0) {
-        throw new Error('El monto del abono debe ser mayor a cero.');
-      }
-
-      const totalUsd = safeRound2(nonNegNum(sale.totalUsd, 0));
-      const existingPayments = Array.isArray(sale.payments) ? sale.payments : [];
-      const sumExistingPayments = safeRound2(
-        existingPayments.reduce((acc, p) => acc + nonNegNum(p?.amountUsd, 0), 0),
+      const updatedSale = applyDebtPaymentDraft(
+        sale,
+        { amountUsd, method, ref, notes },
+        { settings: settingsRef.current, rateMode, user },
       );
-      const baseUnrecordedPaid = safeRound2(
-        Math.max(0, nonNegNum(sale.paidUsd, 0) - sumExistingPayments),
-      );
-      const currentBalance = safeRound2(
-        Math.max(0, totalUsd - (baseUnrecordedPaid + sumExistingPayments)),
-      );
-
-      const appliedUsd =
-        currentBalance > 0 ? safeRound2(Math.min(enteredUsd, currentBalance)) : enteredUsd;
-
-      const currentRate = posNum(
-        rateMode === 'paralelo'
-          ? settingsRef.current.rateParalelo
-          : settingsRef.current.rateBcv,
-        posNum(sale.rateApplied, 940.77),
-      );
-
-      const nowIso = new Date().toISOString();
-      const paymentRecord = {
-        id: makeId('pay_'),
-        amountUsd: appliedUsd,
-        amountBs: safeRound2(appliedUsd * currentRate),
-        rateApplied: currentRate,
-        method: String(method || 'efectivo_usd').trim(),
-        ref: String(ref || '').trim(),
-        notes: String(notes || '').trim(),
-        recordedBy: user?.email || '',
-        createdAt: nowIso,
-      };
-
-      const nextPayments = [...existingPayments, paymentRecord];
-      const nextPaidUsd = safeRound2(
-        Math.min(
-          totalUsd,
-          baseUnrecordedPaid +
-            nextPayments.reduce((acc, p) => acc + nonNegNum(p?.amountUsd, 0), 0),
-        ),
-      );
-      let nextBalanceDueUsd = safeRound2(Math.max(0, totalUsd - nextPaidUsd));
-      let nextStatus = 'fiado_pendiente';
-
-      if (nextBalanceDueUsd <= 0.01) {
-        nextBalanceDueUsd = 0;
-        nextStatus = 'fiado_pagado';
-      }
-
-      const updatedSale = {
-        ...sale,
-        payments: nextPayments,
-        paidUsd: nextStatus === 'fiado_pagado' ? totalUsd : nextPaidUsd,
-        balanceDueUsd: nextBalanceDueUsd,
-        balanceUsd: nextBalanceDueUsd,
-        status: nextStatus,
-        updatedAt: nowIso,
-      };
+      if (!updatedSale) return null;
 
       commitSales((prev) => prev.map((s) => (s.id === saleId ? updatedSale : s)));
       if (pbAuth && (!online || !connected)) markDirty('sales');
@@ -1992,7 +2333,7 @@ export function StoreProvider({ children }) {
       if (Array.isArray(snapshot.expenses)) commitExpenses(snapshot.expenses);
       if (Array.isArray(snapshot.movements)) commitMovements(snapshot.movements);
       if (snapshot.settings && typeof snapshot.settings === 'object') {
-        commitSettings({ ...DEFAULT_SETTINGS, ...snapshot.settings });
+        commitSettings(normalizeSettings(snapshot.settings));
       }
 
       if (pbAuth && (!online || !connected)) {
@@ -2116,147 +2457,13 @@ export function StoreProvider({ children }) {
   }, [sales, customers, activeRate]);
 
   const buildReceiptText = useCallback(
-    (sale) => {
-      if (!sale) return '';
-      const cfg = settingsRef.current;
-      const businessTitle = String(cfg.businessName || 'PiroControl').trim().toUpperCase();
-      const divider = '----------------------------------------';
-      const lines = [businessTitle];
-
-      if (cfg.rif) lines.push(`RIF: ${cfg.rif}`);
-      if (cfg.phone) lines.push(`Tel: ${cfg.phone}`);
-      if (cfg.address) lines.push(cfg.address);
-
-      lines.push(divider);
-      lines.push(`COMPROBANTE DE VENTA: ${sale.folio || sale.id}`);
-      if (sale.status === 'anulada') lines.push('ESTADO: ANULADA');
-      lines.push(`Fecha: ${formatDateTimeShort(sale.createdAt)}`);
-      lines.push(
-        `Cliente: ${sale.customerName || 'Cliente general'}${
-          sale.customerPhone ? ` (${sale.customerPhone})` : ''
-        }`,
-      );
-      lines.push(divider);
-
-      const items = Array.isArray(sale.items) ? sale.items : [];
-      for (const item of items) {
-        const qty = nonNegNum(item.qty ?? item.quantity, 0);
-        const modeLabel = item.mode === 'caja' ? 'caja' : 'unidad';
-        const name = String(item.productName || item.name || 'Producto').trim();
-        const lineTotal = formatUsd(nonNegNum(item.lineTotalUsd ?? item.subtotalUsd, 0));
-        lines.push(`${qty} x ${modeLabel} ${name} - ${lineTotal}`);
-      }
-
-      lines.push(divider);
-      lines.push(`Subtotal: ${formatUsd(nonNegNum(sale.subtotalUsd, sale.totalUsd))}`);
-      if (nonNegNum(sale.discountUsd, 0) > 0) {
-        lines.push(`Descuento: -${formatUsd(nonNegNum(sale.discountUsd, 0))}`);
-      }
-      lines.push(`Total USD: ${formatUsd(nonNegNum(sale.totalUsd, 0))}`);
-
-      const rate = posNum(sale.rateApplied ?? sale.rate ?? sale.rateUsed, activeRate || 940.77);
-      lines.push(
-        `Tasa aplicada (${sale.rateMode === 'paralelo' ? 'Paralelo' : 'BCV'}): ${formatBs(rate)} / USD`,
-      );
-      lines.push(`Total Bs: ${formatBs(nonNegNum(sale.totalBs, sale.totalUsd * rate))}`);
-
-      let methodText = formatPaymentMethodLabel(sale.paymentMethod);
-      const refText = sale.paymentRef || sale.reference || '';
-      if (refText) methodText += ` (Ref: ${refText})`;
-      lines.push(`Metodo de pago: ${methodText}`);
-
-      if (Array.isArray(sale.paymentSplits) && sale.paymentSplits.length > 0) {
-        const splitParts = sale.paymentSplits
-          .filter((sp) => nonNegNum(sp?.amountUsd, 0) > 0)
-          .map(
-            (sp) =>
-              `${formatPaymentMethodLabel(sp.method)}: ${formatUsd(nonNegNum(sp.amountUsd, 0))}${
-                sp.ref ? ` Ref ${sp.ref}` : ''
-              }`,
-          );
-        if (splitParts.length > 0) {
-          lines.push(`Detalle de pago: ${splitParts.join(' | ')}`);
-        }
-      }
-
-      if (nonNegNum(sale.changeUsd, 0) > 0) {
-        const chUsd = nonNegNum(sale.changeUsd, 0);
-        const chBs = nonNegNum(sale.changeBs, safeRound2(chUsd * rate));
-        lines.push(`Vuelto: ${formatUsd(chUsd)} (${formatBs(chBs)})`);
-      }
-
-      const dueUsd = nonNegNum(sale.balanceDueUsd ?? sale.balanceUsd, 0);
-      if (sale.paymentMethod === 'fiado' || dueUsd > 0.009) {
-        lines.push(divider);
-        lines.push(`Abonado: ${formatUsd(nonNegNum(sale.paidUsd, 0))}`);
-        lines.push(
-          `Saldo pendiente: ${formatUsd(dueUsd)} (${formatBs(safeRound2(dueUsd * rate))})`,
-        );
-      }
-
-      const noteText = sale.notes || sale.note || '';
-      if (noteText) {
-        lines.push(`Nota: ${noteText}`);
-      }
-
-      lines.push(divider);
-      lines.push(
-        String(cfg.whatsappFooter || cfg.receiptFooter || 'Gracias por su compra.').trim(),
-      );
-      return lines.join('\n');
-    },
+    (sale) => buildReceiptTextFromData(sale, settingsRef.current, activeRate),
     [activeRate],
   );
 
   const buildDebtReminderText = useCallback(
-    (customerDebt) => {
-      if (!customerDebt) return '';
-      const cfg = settingsRef.current;
-      const businessName = String(cfg.businessName || 'PiroControl').trim();
-      const customerName = String(customerDebt.customerName || 'estimado cliente').trim();
-      const salesList = Array.isArray(customerDebt.sales)
-        ? customerDebt.sales
-        : customerDebt.folio
-          ? [customerDebt]
-          : [];
-
-      const rate = posNum(activeRate, posNum(cfg.rateBcv, 940.77));
-      let totalDueUsd = 0;
-
-      const invoiceLines = salesList.map((s) => {
-        const due = safeRound2(nonNegNum(s?.balanceDueUsd ?? s?.balanceUsd, 0));
-        totalDueUsd = safeRound2(totalDueUsd + due);
-        const dueBs = safeRound2(due * rate);
-        const folio = s?.folio || s?.id || 'Nota';
-        const fecha = formatDateShort(s?.createdAt);
-        return `- ${folio} (${fecha}): pendiente ${formatUsd(due)} (${formatBs(dueBs)})`;
-      });
-
-      if (invoiceLines.length === 0) {
-        totalDueUsd = safeRound2(nonNegNum(customerDebt.totalDueUsd, 0));
-      }
-      const totalDueBs = safeRound2(totalDueUsd * rate);
-
-      const lines = [
-        `Estimado/a ${customerName}, le saludamos cordialmente de ${businessName}.`,
-        '',
-        'Le compartimos el detalle de su saldo pendiente a la fecha:',
-        ...(invoiceLines.length > 0
-          ? invoiceLines
-          : [`- Saldo acumulado: ${formatUsd(totalDueUsd)} (${formatBs(totalDueBs)})`]),
-        '',
-        `Total pendiente: ${formatUsd(totalDueUsd)}`,
-        `Equivalente al dia (tasa ${formatBs(rate)}): ${formatBs(totalDueBs)}`,
-        '',
-        'Quedamos atentos para coordinar su pago. Muchas gracias.',
-      ];
-
-      if (cfg.phone) {
-        lines.push(`Contacto: ${cfg.phone}`);
-      }
-
-      return lines.join('\n');
-    },
+    (customerDebt) =>
+      buildDebtReminderTextFromData(customerDebt, settingsRef.current, activeRate),
     [activeRate],
   );
 
@@ -2275,6 +2482,7 @@ export function StoreProvider({ children }) {
       loginGoogle,
       loginDemo,
       logout,
+      requestPasswordReset,
       reloadFromCloud,
       // Estado
       products,
@@ -2293,6 +2501,7 @@ export function StoreProvider({ children }) {
       deleteProduct,
       adjustStock,
       resetCatalogToSeed,
+      uploadProductMedia,
       // Clientes
       addCustomer,
       updateCustomer,
@@ -2330,6 +2539,7 @@ export function StoreProvider({ children }) {
       loginGoogle,
       loginDemo,
       logout,
+      requestPasswordReset,
       reloadFromCloud,
       products,
       sales,
@@ -2345,6 +2555,7 @@ export function StoreProvider({ children }) {
       deleteProduct,
       adjustStock,
       resetCatalogToSeed,
+      uploadProductMedia,
       addCustomer,
       updateCustomer,
       createSale,
@@ -2366,7 +2577,7 @@ export function StoreProvider({ children }) {
     ],
   );
 
-  return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
+  return createElement(StoreContext.Provider, { value }, children);
 }
 
 export function useStore() {

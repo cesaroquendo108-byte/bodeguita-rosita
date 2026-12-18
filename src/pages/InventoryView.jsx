@@ -19,7 +19,7 @@ import { useStore } from '../context/StoreContext.jsx';
 import { formatBs, formatUsd, round2 } from '../lib/rates.js';
 import { exportCatalogExcel } from '../lib/exportExcel.js';
 
-function compressImageToDataUrl(file, maxSize = 720, quality = 0.82) {
+function compressImage(file, maxSize = 720, quality = 0.82) {
   return new Promise((resolve, reject) => {
     const objectUrl = URL.createObjectURL(file);
     const img = new Image();
@@ -41,8 +41,14 @@ function compressImageToDataUrl(file, maxSize = 720, quality = 0.82) {
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, width, height);
         const dataUrl = canvas.toDataURL('image/jpeg', quality);
-        URL.revokeObjectURL(objectUrl);
-        resolve(dataUrl);
+        canvas.toBlob(
+          (blob) => {
+            URL.revokeObjectURL(objectUrl);
+            resolve({ blob, dataUrl });
+          },
+          'image/jpeg',
+          quality,
+        );
       } catch (err) {
         URL.revokeObjectURL(objectUrl);
         reject(err);
@@ -86,6 +92,7 @@ export default function InventoryView() {
     updateProduct,
     deleteProduct,
     adjustStock,
+    uploadProductMedia,
   } = useStore();
 
   const [viewMode, setViewMode] = useState('cards');
@@ -94,8 +101,9 @@ export default function InventoryView() {
   const [filterLowStock, setFilterLowStock] = useState(false);
   const [filterZeroPrice, setFilterZeroPrice] = useState(false);
 
-  // Quick-edit drafts for table mode: { [id]: { costoCajaUsd, precioUnidadUsd, precioCajaUsd, stockUnidades } }
+  // Quick-edit drafts for table & mobile card mode: { [id]: { costoCajaUsd, precioUnidadUsd, precioCajaUsd, stockUnidades } }
   const [tableDrafts, setTableDrafts] = useState({});
+  const [quickEditCards, setQuickEditCards] = useState({});
   const [savedRowId, setSavedRowId] = useState(null);
 
   // Detail modal (create or edit)
@@ -103,7 +111,9 @@ export default function InventoryView() {
   const [editingId, setEditingId] = useState(null);
   const [form, setForm] = useState(() => emptyProductForm(storeCategories[0] || 'Otro'));
   const [savingModal, setSavingModal] = useState(false);
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [formError, setFormError] = useState('');
+  const [exporting, setExporting] = useState(false);
 
   // Stock adjustment modal
   const [stockModalProduct, setStockModalProduct] = useState(null);
@@ -202,12 +212,26 @@ export default function InventoryView() {
 
   const handlePhotoChange = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
+    setFormError('');
+    setUploadingPhoto(true);
     try {
-      const compressed = await compressImageToDataUrl(file, 720, 0.82);
-      setForm((prev) => ({ ...prev, foto: compressed }));
+      const { blob, dataUrl } = await compressImage(file, 720, 0.82);
+      let finalPhoto = dataUrl;
+      if (typeof uploadProductMedia === 'function') {
+        const uploaded = await uploadProductMedia(blob, dataUrl, editingId);
+        if (typeof uploaded === 'string' && uploaded.trim()) {
+          finalPhoto = uploaded.trim();
+        } else if (uploaded && typeof uploaded === 'object' && uploaded.url) {
+          finalPhoto = uploaded.url;
+        }
+      }
+      setForm((prev) => ({ ...prev, foto: finalPhoto }));
     } catch (err) {
       setFormError(String(err?.message || 'Error al procesar imagen.'));
+    } finally {
+      setUploadingPhoto(false);
     }
   };
 
@@ -266,7 +290,7 @@ export default function InventoryView() {
     }
   };
 
-  const commitTableRow = async (product) => {
+  const commitTableRow = async (product, { closeCard = false } = {}) => {
     const draft = tableDrafts[product.id];
     if (!draft) return;
 
@@ -283,13 +307,29 @@ export default function InventoryView() {
       patch.precioCajaUsd === round2(Number(product.precioCajaUsd || 0)) &&
       patch.stockUnidades === Number(product.stockUnidades || 0);
 
-    if (unchanged) return;
+    if (unchanged) {
+      if (closeCard) {
+        setQuickEditCards((prev) => ({ ...prev, [product.id]: false }));
+      }
+      return;
+    }
 
-    await updateProduct(product.id, patch);
-    setSavedRowId(product.id);
-    setTimeout(() => {
-      setSavedRowId((curr) => (curr === product.id ? null : curr));
-    }, 1400);
+    try {
+      await updateProduct(product.id, patch);
+      setSavedRowId(product.id);
+      setTimeout(() => {
+        setSavedRowId((curr) => (curr === product.id ? null : curr));
+      }, 1400);
+      if (closeCard) {
+        setQuickEditCards((prev) => ({ ...prev, [product.id]: false }));
+      }
+    } catch (err) {
+      setStatusBanner(String(err?.message || 'No se pudo actualizar el producto.'));
+    }
+  };
+
+  const toggleQuickCard = (productId) => {
+    setQuickEditCards((prev) => ({ ...prev, [productId]: !prev[productId] }));
   };
 
   const openStockModal = (product) => {
@@ -332,12 +372,18 @@ export default function InventoryView() {
     }
   };
 
-  const handleExportExcel = () => {
-    if (typeof exportCatalogExcel === 'function') {
-      exportCatalogExcel(activeProducts, {
+  const handleExportExcel = async () => {
+    if (typeof exportCatalogExcel !== 'function' || exporting) return;
+    setExporting(true);
+    try {
+      await exportCatalogExcel(activeProducts, {
         ...settings,
         bcvRate: activeRate || settings?.rateBcv,
       });
+    } catch (err) {
+      setStatusBanner(String(err?.message || 'No se pudo exportar el catalogo a Excel.'));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -381,9 +427,14 @@ export default function InventoryView() {
             </button>
           </div>
 
-          <button type="button" className="btn btn-outline btn-sm" onClick={handleExportExcel}>
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={handleExportExcel}
+            disabled={exporting}
+          >
             <Download size={14} />
-            <span>Excel</span>
+            <span>{exporting ? 'Exportando...' : 'Excel'}</span>
           </button>
 
           <button type="button" className="btn btn-primary btn-sm" onClick={openCreateModal}>
@@ -477,7 +528,7 @@ export default function InventoryView() {
           <div style={{ fontSize: 13 }}>Ajusta los filtros o agrega un producto nuevo.</div>
         </div>
       ) : viewMode === 'cards' ? (
-        <div className="pos-grid" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(235px, 1fr))' }}>
+        <div className="pos-grid inventory-grid">
           {filteredProducts.map((p) => {
             const stock = Number(p.stockUnidades || 0);
             const minStock = Number(p.stockMinimo || 5);
@@ -486,6 +537,14 @@ export default function InventoryView() {
             const unitCost = unitsPerBox > 0 ? round2(Number(p.costoCajaUsd || 0) / unitsPerBox) : 0;
             const unitPrice = Number(p.precioUnidadUsd || 0);
             const boxPrice = Number(p.precioCajaUsd || 0);
+            const isQuickEditing = Boolean(quickEditCards[p.id]);
+            const isSaved = savedRowId === p.id;
+            const draft = tableDrafts[p.id] || {
+              costoCajaUsd: String(Number(p.costoCajaUsd || 0)),
+              precioUnidadUsd: String(Number(p.precioUnidadUsd || 0)),
+              precioCajaUsd: String(Number(p.precioCajaUsd || 0)),
+              stockUnidades: String(Number(p.stockUnidades || 0)),
+            };
 
             return (
               <article key={p.id} className="product-card">
@@ -526,76 +585,177 @@ export default function InventoryView() {
                     {p.calibre && <span className="badge">{p.calibre}</span>}
                   </div>
 
-                  <div
-                    style={{
-                      marginTop: 'auto',
-                      paddingTop: 8,
-                      borderTop: '1px solid var(--border)',
-                      display: 'grid',
-                      gridTemplateColumns: '1fr 1fr',
-                      gap: 6,
-                      fontSize: 12,
-                    }}
-                  >
-                    <div>
-                      <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Venta Ud</div>
-                      <div
-                        className="mono"
-                        style={{
-                          fontWeight: 800,
-                          color: unitPrice > 0 ? 'var(--ink)' : 'var(--warning)',
-                        }}
-                      >
-                        {formatUsd(unitPrice)}
-                      </div>
-                      {unitPrice > 0 && (
-                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                          {formatBs(unitPrice * activeRate)}
+                  {isQuickEditing ? (
+                    <div className="mobile-inline-card-editor" style={{ marginTop: 'auto' }}>
+                      <div className="mobile-inline-card-grid">
+                        <div>
+                          <label className="mobile-inline-field-label">Costo Caja $</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="input input-sm mono"
+                            value={draft.costoCajaUsd}
+                            onChange={(e) =>
+                              setTableDrafts((prev) => ({
+                                ...prev,
+                                [p.id]: { ...draft, costoCajaUsd: e.target.value },
+                              }))
+                            }
+                          />
                         </div>
-                      )}
+                        <div>
+                          <label className="mobile-inline-field-label">Precio Ud $</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="input input-sm mono"
+                            value={draft.precioUnidadUsd}
+                            onChange={(e) =>
+                              setTableDrafts((prev) => ({
+                                ...prev,
+                                [p.id]: { ...draft, precioUnidadUsd: e.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="mobile-inline-field-label">Precio Caja $</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            className="input input-sm mono"
+                            value={draft.precioCajaUsd}
+                            onChange={(e) =>
+                              setTableDrafts((prev) => ({
+                                ...prev,
+                                [p.id]: { ...draft, precioCajaUsd: e.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="mobile-inline-field-label">Stock (uds)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="1"
+                            className="input input-sm mono"
+                            value={draft.stockUnidades}
+                            onChange={(e) =>
+                              setTableDrafts((prev) => ({
+                                ...prev,
+                                [p.id]: { ...draft, stockUnidades: e.target.value },
+                              }))
+                            }
+                          />
+                        </div>
+                      </div>
+                      <div className="row-gap">
+                        <button
+                          type="button"
+                          className={`btn btn-xs ${isSaved ? 'btn-success' : 'btn-primary'}`}
+                          style={{ flex: 1 }}
+                          onClick={() => commitTableRow(p, { closeCard: true })}
+                        >
+                          <Check size={13} />
+                          <span>Guardar</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-xs"
+                          onClick={() => toggleQuickCard(p.id)}
+                        >
+                          Cerrar
+                        </button>
+                      </div>
                     </div>
+                  ) : (
+                    <div
+                      style={{
+                        marginTop: 'auto',
+                        paddingTop: 8,
+                        borderTop: '1px solid var(--border)',
+                        display: 'grid',
+                        gridTemplateColumns: '1fr 1fr',
+                        gap: 6,
+                        fontSize: 12,
+                      }}
+                    >
+                      <div>
+                        <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>Venta Ud</div>
+                        <div
+                          className="mono"
+                          style={{
+                            fontWeight: 800,
+                            color: unitPrice > 0 ? 'var(--ink)' : 'var(--warning)',
+                          }}
+                        >
+                          {formatUsd(unitPrice)}
+                        </div>
+                        {unitPrice > 0 && (
+                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                            {formatBs(unitPrice * activeRate)}
+                          </div>
+                        )}
+                      </div>
 
-                    <div style={{ textAlign: 'right' }}>
-                      <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>
-                        {unitsPerBox > 1 ? `Caja x${unitsPerBox}` : 'Costo Ud'}
-                      </div>
-                      <div className="mono" style={{ fontWeight: 700 }}>
-                        {unitsPerBox > 1 ? formatUsd(boxPrice) : formatUsd(unitCost)}
-                      </div>
-                      <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                        Costo cj: {formatUsd(Number(p.costoCajaUsd || 0))}
+                      <div style={{ textAlign: 'right' }}>
+                        <div style={{ color: 'var(--ink-muted)', fontSize: 11 }}>
+                          {unitsPerBox > 1 ? `Caja x${unitsPerBox}` : 'Costo Ud'}
+                        </div>
+                        <div className="mono" style={{ fontWeight: 700 }}>
+                          {unitsPerBox > 1 ? formatUsd(boxPrice) : formatUsd(unitCost)}
+                        </div>
+                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                          Costo cj: {formatUsd(Number(p.costoCajaUsd || 0))}
+                        </div>
                       </div>
                     </div>
-                  </div>
+                  )}
 
-                  <div className="row-gap" style={{ marginTop: 4 }}>
+                  <div className="stack-sm" style={{ gap: 6, marginTop: 4 }}>
                     <button
                       type="button"
-                      className="btn btn-soft-accent btn-xs"
-                      style={{ flex: 1 }}
-                      onClick={() => openStockModal(p)}
+                      className={`btn btn-xs ${isQuickEditing ? 'btn-dark' : isSaved ? 'btn-success' : 'btn-soft-accent'}`}
+                      style={{ width: '100%' }}
+                      onClick={() => toggleQuickCard(p.id)}
                     >
-                      <ArrowUpDown size={13} />
-                      <span>Stock</span>
+                      <DollarSign size={13} />
+                      <span>{isQuickEditing ? 'Ocultar editor' : isSaved ? 'Guardado' : 'Precio/Stock'}</span>
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-outline btn-xs"
-                      style={{ flex: 1 }}
-                      onClick={() => openEditModal(p)}
-                    >
-                      <Edit3 size={13} />
-                      <span>Editar</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={{ width: 28, height: 28, color: 'var(--danger)' }}
-                      onClick={() => handleDelete(p)}
-                      title="Eliminar"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-xs"
+                        style={{ flex: 1, padding: '5px 6px' }}
+                        onClick={() => openStockModal(p)}
+                      >
+                        <ArrowUpDown size={12} />
+                        <span>Stock</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-outline btn-xs"
+                        style={{ flex: 1, padding: '5px 6px' }}
+                        onClick={() => openEditModal(p)}
+                      >
+                        <Edit3 size={12} />
+                        <span>Editar</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        style={{ width: 28, height: 28, color: 'var(--danger)', flexShrink: 0 }}
+                        onClick={() => handleDelete(p)}
+                        title="Eliminar"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
                   </div>
                 </div>
               </article>
@@ -853,13 +1013,20 @@ export default function InventoryView() {
                 </div>
 
                 <div className="stack-sm">
-                  <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
+                  <label className="btn btn-outline btn-sm" style={{ cursor: uploadingPhoto ? 'wait' : 'pointer' }}>
                     <Camera size={14} />
-                    <span>{form.foto ? 'Cambiar foto' : 'Subir foto'}</span>
+                    <span>
+                      {uploadingPhoto
+                        ? 'Subiendo foto...'
+                        : form.foto
+                          ? 'Cambiar foto'
+                          : 'Subir foto'}
+                    </span>
                     <input
                       type="file"
                       accept="image/*"
                       style={{ display: 'none' }}
+                      disabled={uploadingPhoto}
                       onChange={handlePhotoChange}
                     />
                   </label>
@@ -1038,7 +1205,11 @@ export default function InventoryView() {
                 >
                   Cancelar
                 </button>
-                <button type="submit" className="btn btn-primary" disabled={savingModal}>
+                <button
+                  type="submit"
+                  className="btn btn-primary"
+                  disabled={savingModal || uploadingPhoto}
+                >
                   <Check size={15} />
                   <span>{savingModal ? 'Guardando...' : 'Guardar producto'}</span>
                 </button>

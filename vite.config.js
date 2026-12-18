@@ -46,11 +46,17 @@ export default defineConfig({
       manifest: {
         name: 'PiroControl POS',
         short_name: 'PiroControl',
-        description: 'Sistema administrativo de ventas e inventario para fuegos artificiales',
+        description: 'Sistema administrativo movil de ventas e inventario para pirotecnia',
+        start_url: '/',
+        scope: '/',
+        orientation: 'portrait-primary',
         theme_color: '#141418',
         background_color: '#F5F4EF',
         display: 'standalone',
         icons: [
+          { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
           { src: '/favicon.svg', sizes: 'any', type: 'image/svg+xml' },
         ],
       },

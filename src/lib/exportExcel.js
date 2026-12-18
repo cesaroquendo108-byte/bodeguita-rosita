@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import { round2, usdToBs } from './rates.js';
 
 function sanitizeSheetName(name) {
@@ -29,7 +28,7 @@ function resolveBusinessName(settings) {
   ).trim();
 }
 
-function appendSheet(wb, sheetName, rows, columns) {
+function appendSheet(XLSX, wb, sheetName, rows, columns) {
   const cleanName = sanitizeSheetName(sheetName);
   const ws = rows.length
     ? XLSX.utils.json_to_sheet(rows, { header: columns })
@@ -56,7 +55,9 @@ function stockStatus(stock, minStock) {
 /**
  * Exporta el catalogo de productos y su valoracion en USD/Bs a un libro Excel (.xlsx).
  */
-export function exportCatalogExcel(products = [], settings = {}) {
+export async function exportCatalogExcel(products = [], settings = {}) {
+  const xlsxMod = await import('xlsx');
+  const XLSX = xlsxMod?.utils ? xlsxMod : xlsxMod?.default || xlsxMod;
   const list = Array.isArray(products) ? [...products] : [];
   list.sort((a, b) => (a?.indexFoto ?? 9999) - (b?.indexFoto ?? 9999) || String(a?.name || '').localeCompare(String(b?.name || '')));
 
@@ -178,9 +179,9 @@ export function exportCatalogExcel(products = [], settings = {}) {
     'Valor Venta (Bs.)': rate > 0 ? usdToBs(c.saleUsd, rate) : '',
   }));
 
-  appendSheet(wb, 'Inventario', inventoryRows, inventoryCols);
-  appendSheet(wb, 'Por Categoría', summaryRows, summaryCols);
-  appendSheet(wb, 'Alertas Stock', lowStockRows, inventoryCols);
+  appendSheet(XLSX, wb, 'Inventario', inventoryRows, inventoryCols);
+  appendSheet(XLSX, wb, 'Por Categoría', summaryRows, summaryCols);
+  appendSheet(XLSX, wb, 'Alertas Stock', lowStockRows, inventoryCols);
 
   const slug = resolveBusinessName(settings).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pirocontrol';
   XLSX.writeFile(wb, `${slug}-inventario-${todayStamp()}.xlsx`);
@@ -269,7 +270,9 @@ function normalizeExpense(expense, fallbackRate) {
 /**
  * Exporta ventas, detalle de items, fiados pendientes y gastos a Excel (.xlsx).
  */
-export function exportSalesExcel(sales = [], expenses = [], settings = {}) {
+export async function exportSalesExcel(sales = [], expenses = [], settings = {}) {
+  const xlsxMod = await import('xlsx');
+  const XLSX = xlsxMod?.utils ? xlsxMod : xlsxMod?.default || xlsxMod;
   const rate = resolveRate(settings);
   const normSales = (Array.isArray(sales) ? sales : []).map((s) => normalizeSale(s, rate));
   const activeSales = normSales.filter((s) => !s.isVoided);
@@ -391,11 +394,11 @@ export function exportSalesExcel(sales = [], expenses = [], settings = {}) {
     Notas: e.notes,
   }));
 
-  appendSheet(wb, 'Resumen', summaryRows, summaryCols);
-  appendSheet(wb, 'Ventas', salesRows, salesCols);
-  appendSheet(wb, 'Detalle Ítems', detailRows, detailCols);
-  appendSheet(wb, 'Fiados Pendientes', debtRows, salesCols);
-  appendSheet(wb, 'Gastos', expenseRows, expenseCols);
+  appendSheet(XLSX, wb, 'Resumen', summaryRows, summaryCols);
+  appendSheet(XLSX, wb, 'Ventas', salesRows, salesCols);
+  appendSheet(XLSX, wb, 'Detalle Ítems', detailRows, detailCols);
+  appendSheet(XLSX, wb, 'Fiados Pendientes', debtRows, salesCols);
+  appendSheet(XLSX, wb, 'Gastos', expenseRows, expenseCols);
 
   const slug = resolveBusinessName(settings).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'pirocontrol';
   XLSX.writeFile(wb, `${slug}-ventas-gastos-${todayStamp()}.xlsx`);

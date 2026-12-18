@@ -130,6 +130,15 @@ export function logoutPB() {
   pb.authStore.clear();
 }
 
+export async function requestPasswordReset(email) {
+  const cleanEmail = String(email || '').trim();
+  if (!cleanEmail) {
+    throw new Error('Ingresa tu correo electrónico para recuperar la contraseña.');
+  }
+  await pb.collection('users').requestPasswordReset(cleanEmail);
+  return true;
+}
+
 /** Rol de la app desde la coleccion admins (admin | collaborator | regular). */
 export async function fetchRole(email) {
   if (!email) return 'regular';
@@ -281,4 +290,20 @@ export async function pingPB() {
   } catch {
     return false;
   }
+}
+
+export async function uploadProductMedia(blobOrFile, productId = '') {
+  if (!pb.authStore.isValid) {
+    throw new Error('Sesión de PocketBase no válida para subir multimedia.');
+  }
+  if (!blobOrFile) {
+    throw new Error('Archivo multimedia inválido.');
+  }
+  const formData = new FormData();
+  formData.append('file', blobOrFile, `prod_${Date.now()}.jpg`);
+  formData.append('productId', String(productId || ''));
+  formData.append('orgId', ORG_ID);
+
+  const rec = await pb.collection('pirotecnia_media').create(formData);
+  return pb.files.getUrl(rec, rec.file);
 }

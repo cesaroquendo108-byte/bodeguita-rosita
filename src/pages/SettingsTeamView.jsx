@@ -11,6 +11,7 @@ import {
   RotateCcw,
   Plus,
   X,
+  Smartphone,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
 import { formatBs } from '../lib/rates.js';
@@ -48,9 +49,13 @@ export default function SettingsTeamView() {
   const [rateBcv, setRateBcv] = useState(String(settings.rateBcv || 940.77));
   const [rateParalelo, setRateParalelo] = useState(String(settings.rateParalelo || 1076.04));
   const [defaultRateMode, setDefaultRateMode] = useState(settings.defaultRateMode || rateMode || 'bcv');
+  const [pagoMovilBanco, setPagoMovilBanco] = useState(settings.pagoMovilBanco || '');
+  const [pagoMovilTelefono, setPagoMovilTelefono] = useState(settings.pagoMovilTelefono || '');
+  const [pagoMovilCedula, setPagoMovilCedula] = useState(settings.pagoMovilCedula || '');
 
   const [refreshingRate, setRefreshingRate] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [savingPagoMovil, setSavingPagoMovil] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -72,6 +77,9 @@ export default function SettingsTeamView() {
     setRateBcv(String(settings.rateBcv ?? 940.77));
     setRateParalelo(String(settings.rateParalelo ?? 1076.04));
     setDefaultRateMode(settings.defaultRateMode || 'bcv');
+    setPagoMovilBanco(settings.pagoMovilBanco || '');
+    setPagoMovilTelefono(settings.pagoMovilTelefono || '');
+    setPagoMovilCedula(settings.pagoMovilCedula || '');
   }, [settings]);
 
   const loadTeam = useCallback(async () => {
@@ -113,6 +121,9 @@ export default function SettingsTeamView() {
         rateBcv: bcvNum,
         rateParalelo: parNum,
         defaultRateMode,
+        pagoMovilBanco: pagoMovilBanco.trim(),
+        pagoMovilTelefono: pagoMovilTelefono.trim(),
+        pagoMovilCedula: pagoMovilCedula.trim(),
       });
       if (setRateMode) setRateMode(defaultRateMode);
       setStatusMsg('Configuracion y tasas guardadas.');
@@ -120,6 +131,25 @@ export default function SettingsTeamView() {
       setErrorMsg(String(err?.message || 'Error guardando configuracion.'));
     } finally {
       setSavingSettings(false);
+    }
+  };
+
+  const handleSavePagoMovil = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setStatusMsg('');
+    setSavingPagoMovil(true);
+    try {
+      await updateSettings({
+        pagoMovilBanco: pagoMovilBanco.trim(),
+        pagoMovilTelefono: pagoMovilTelefono.trim(),
+        pagoMovilCedula: pagoMovilCedula.trim(),
+      });
+      setStatusMsg('Datos de Pago Movil guardados.');
+    } catch (err) {
+      setErrorMsg(String(err?.message || 'Error guardando datos de Pago Movil.'));
+    } finally {
+      setSavingPagoMovil(false);
     }
   };
 
@@ -388,6 +418,62 @@ export default function SettingsTeamView() {
           <button type="submit" className="btn btn-primary" disabled={savingSettings}>
             <Check size={15} />
             <span>{savingSettings ? 'Guardando...' : 'Guardar configuracion'}</span>
+          </button>
+        </div>
+      </form>
+
+      {/* Pago Movil for Receipts and Collections */}
+      <form onSubmit={handleSavePagoMovil} className="card card-pad stack-md">
+        <div className="row-between">
+          <h2 className="card-title" style={{ margin: 0 }}>
+            <Smartphone size={17} color="var(--accent)" />
+            <span>Datos de Pago Movil para Recibos y Cobros</span>
+          </h2>
+        </div>
+
+        <div className="form-grid-3">
+          <div>
+            <label className="field-label" htmlFor="pm-banco">Banco</label>
+            <input
+              id="pm-banco"
+              type="text"
+              className="input"
+              placeholder="Ej. Banesco / Venezuela / Mercantil / BNC"
+              value={pagoMovilBanco}
+              onChange={(e) => setPagoMovilBanco(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="field-label" htmlFor="pm-telefono">Telefono</label>
+            <input
+              id="pm-telefono"
+              type="tel"
+              className="input mono"
+              placeholder="Ej. 0414-0000000"
+              value={pagoMovilTelefono}
+              onChange={(e) => setPagoMovilTelefono(e.target.value)}
+            />
+          </div>
+          <div>
+            <label className="field-label" htmlFor="pm-cedula">Cedula / RIF</label>
+            <input
+              id="pm-cedula"
+              type="text"
+              className="input mono"
+              placeholder="Ej. V-12345678 / J-12345678-9"
+              value={pagoMovilCedula}
+              onChange={(e) => setPagoMovilCedula(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="row-between">
+          <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+            Se utiliza como referencia de cobro en recibos y mensajes a clientes.
+          </div>
+          <button type="submit" className="btn btn-primary" disabled={savingPagoMovil}>
+            <Check size={15} />
+            <span>{savingPagoMovil ? 'Guardando...' : 'Guardar Pago Movil'}</span>
           </button>
         </div>
       </form>

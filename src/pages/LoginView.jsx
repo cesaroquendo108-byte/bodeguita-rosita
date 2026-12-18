@@ -1,17 +1,31 @@
 import { useState } from 'react';
-import { Flame, LogIn, UserPlus, AlertTriangle, Play, Eye, EyeOff } from 'lucide-react';
+import {
+  Flame,
+  LogIn,
+  UserPlus,
+  AlertTriangle,
+  Play,
+  Eye,
+  EyeOff,
+  Check,
+  Mail,
+  ArrowLeft,
+} from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
 
 export default function LoginView() {
-  const { loginPassword, register, loginGoogle, loginDemo } = useStore();
+  const { loginPassword, register, loginGoogle, loginDemo, requestPasswordReset } = useStore();
 
   const [mode, setMode] = useState('login');
+  const [resetMode, setResetMode] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [resetEmail, setResetEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPass, setShowPass] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const [resetSuccess, setResetSuccess] = useState('');
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -34,6 +48,33 @@ export default function LoginView() {
       }
     } catch (err) {
       setError(String(err?.message || 'No se pudo completar el acceso.'));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handlePasswordReset = async (e) => {
+    e.preventDefault();
+    setError('');
+    setResetSuccess('');
+    const targetEmail = resetEmail.trim();
+    if (!targetEmail) {
+      setError('Ingresa tu correo electronico para enviar el enlace de recuperacion.');
+      return;
+    }
+    if (typeof requestPasswordReset !== 'function') {
+      setError('El restablecimiento de clave no esta disponible en este entorno.');
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      await requestPasswordReset(targetEmail);
+      setResetSuccess(
+        `Solicitud enviada a ${targetEmail}. Revisa tu bandeja de entrada o spam para restablecer tu clave.`,
+      );
+    } catch (err) {
+      setError(String(err?.message || 'No se pudo enviar el enlace de restablecimiento.'));
     } finally {
       setSubmitting(false);
     }
@@ -89,6 +130,8 @@ export default function LoginView() {
               className={`login-tab-btn ${mode === 'login' ? 'active' : ''}`}
               onClick={() => {
                 setMode('login');
+                setResetMode(false);
+                setResetSuccess('');
                 setError('');
               }}
             >
@@ -101,6 +144,8 @@ export default function LoginView() {
               className={`login-tab-btn ${mode === 'register' ? 'active' : ''}`}
               onClick={() => {
                 setMode('register');
+                setResetMode(false);
+                setResetSuccess('');
                 setError('');
               }}
             >
@@ -117,84 +162,162 @@ export default function LoginView() {
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="field-group">
-            {mode === 'register' && (
+          {resetSuccess && (
+            <div className="alert alert-success" style={{ marginBottom: 14 }}>
+              <div className="alert-content">
+                <Check size={16} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{resetSuccess}</span>
+              </div>
+            </div>
+          )}
+
+          {mode === 'login' && resetMode ? (
+            <form onSubmit={handlePasswordReset} className="field-group">
+              <div style={{ fontSize: 13, color: 'var(--ink-secondary)' }}>
+                Ingresa el correo de tu cuenta para recibir el enlace de restablecimiento de PocketBase.
+              </div>
+
               <div>
-                <label className="field-label" htmlFor="auth-name">
-                  Nombre completo
+                <label className="field-label" htmlFor="auth-reset-email">
+                  Correo electronico
                 </label>
                 <input
-                  id="auth-name"
-                  type="text"
+                  id="auth-reset-email"
+                  type="email"
                   className="input"
-                  placeholder="Ej. Carlos Perez"
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  placeholder="correo@negocio.com"
+                  value={resetEmail}
+                  onChange={(e) => setResetEmail(e.target.value)}
                   disabled={submitting}
-                  autoComplete="name"
+                  autoComplete="email"
                 />
               </div>
-            )}
 
-            <div>
-              <label className="field-label" htmlFor="auth-email">
-                Correo electronico
-              </label>
-              <input
-                id="auth-email"
-                type="email"
-                className="input"
-                placeholder="correo@negocio.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
+              <button
+                type="submit"
+                className="btn btn-primary"
+                style={{ width: '100%', padding: '11px 16px' }}
                 disabled={submitting}
-                autoComplete="email"
-              />
-            </div>
+              >
+                <Mail size={16} />
+                <span>{submitting ? 'Enviando...' : 'Enviar enlace de recuperacion'}</span>
+              </button>
 
-            <div>
-              <label className="field-label" htmlFor="auth-pass">
-                Clave
-              </label>
-              <div style={{ position: 'relative' }}>
-                <input
-                  id="auth-pass"
-                  type={showPass ? 'text' : 'password'}
-                  className="input"
-                  style={{ paddingRight: 38 }}
-                  placeholder="Minimo 8 caracteres"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  disabled={submitting}
-                  autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
-                />
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ width: '100%' }}
+                disabled={submitting}
+                onClick={() => {
+                  setResetMode(false);
+                  setResetSuccess('');
+                  setError('');
+                }}
+              >
+                <ArrowLeft size={14} />
+                <span>Volver a iniciar sesion</span>
+              </button>
+            </form>
+          ) : (
+            <>
+              <form onSubmit={handleSubmit} className="field-group">
+                {mode === 'register' && (
+                  <div>
+                    <label className="field-label" htmlFor="auth-name">
+                      Nombre completo
+                    </label>
+                    <input
+                      id="auth-name"
+                      type="text"
+                      className="input"
+                      placeholder="Ej. Carlos Perez"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      disabled={submitting}
+                      autoComplete="name"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="field-label" htmlFor="auth-email">
+                    Correo electronico
+                  </label>
+                  <input
+                    id="auth-email"
+                    type="email"
+                    className="input"
+                    placeholder="correo@negocio.com"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    disabled={submitting}
+                    autoComplete="email"
+                  />
+                </div>
+
+                <div>
+                  <label className="field-label" htmlFor="auth-pass">
+                    Clave
+                  </label>
+                  <div style={{ position: 'relative' }}>
+                    <input
+                      id="auth-pass"
+                      type={showPass ? 'text' : 'password'}
+                      className="input"
+                      style={{ paddingRight: 38 }}
+                      placeholder="Minimo 8 caracteres"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      disabled={submitting}
+                      autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
+                    />
+                    <button
+                      type="button"
+                      className="search-clear-btn"
+                      onClick={() => setShowPass((v) => !v)}
+                      aria-label={showPass ? 'Ocultar clave' : 'Mostrar clave'}
+                    >
+                      {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                    </button>
+                  </div>
+                </div>
+
                 <button
-                  type="button"
-                  className="search-clear-btn"
-                  onClick={() => setShowPass((v) => !v)}
-                  aria-label={showPass ? 'Ocultar clave' : 'Mostrar clave'}
+                  type="submit"
+                  className="btn btn-primary"
+                  style={{ width: '100%', padding: '11px 16px' }}
+                  disabled={submitting}
                 >
-                  {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                  {mode === 'login' ? <LogIn size={16} /> : <UserPlus size={16} />}
+                  <span>
+                    {submitting
+                      ? 'Procesando...'
+                      : mode === 'login'
+                        ? 'Entrar al sistema'
+                        : 'Registrar cuenta'}
+                  </span>
                 </button>
-              </div>
-            </div>
+              </form>
 
-            <button
-              type="submit"
-              className="btn btn-primary"
-              style={{ width: '100%', padding: '11px 16px' }}
-              disabled={submitting}
-            >
-              {mode === 'login' ? <LogIn size={16} /> : <UserPlus size={16} />}
-              <span>
-                {submitting
-                  ? 'Procesando...'
-                  : mode === 'login'
-                    ? 'Entrar al sistema'
-                    : 'Registrar cuenta'}
-              </span>
-            </button>
-          </form>
+              {mode === 'login' && (
+                <div style={{ marginTop: 8, textAlign: 'center' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    style={{ color: 'var(--ink-secondary)' }}
+                    onClick={() => {
+                      setResetEmail(email.trim());
+                      setResetMode(true);
+                      setResetSuccess('');
+                      setError('');
+                    }}
+                  >
+                    Olvide mi clave
+                  </button>
+                </div>
+              )}
+            </>
+          )}
 
           <div className="divider-text">o acceso rapido</div>
 

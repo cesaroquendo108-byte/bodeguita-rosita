@@ -27,6 +27,14 @@ const PAYMENT_METHODS = [
   { id: 'fiado', label: 'Fiado' },
 ];
 
+const EMPTY_MIXTO_AMOUNTS = {
+  efectivo_usd: '',
+  pago_movil: '',
+  zelle: '',
+  efectivo_bs: '',
+  punto: '',
+};
+
 export default function PosView({ onGoInventory }) {
   const {
     products = [],
@@ -60,6 +68,7 @@ export default function PosView({ onGoInventory }) {
   const [discountUsd, setDiscountUsd] = useState('');
   const [paymentMethod, setPaymentMethod] = useState('efectivo_usd');
   const [reference, setReference] = useState('');
+  const [mixtoAmounts, setMixtoAmounts] = useState(EMPTY_MIXTO_AMOUNTS);
   const [receivedInput, setReceivedInput] = useState('');
   const [receivedCurrency, setReceivedCurrency] = useState('USD');
   const [fiadoAbonoUsd, setFiadoAbonoUsd] = useState('');
@@ -195,16 +204,6 @@ export default function PosView({ onGoInventory }) {
     }
 
     const stockUnits = Number(product.stockUnidades || 0);
-    const deltaUnits = mode === 'caja' ? unitsPerBox : 1;
-    const currentReserved = reservedUnitsByProduct[product.id] || 0;
-
-    if (currentReserved + deltaUnits > stockUnits) {
-      setErrorMsg(
-        `Stock insuficiente para "${product.name}". Disponible: ${stockUnits} uds.`,
-      );
-      return;
-    }
-
     const chosenPrice = mode === 'caja' ? boxPrice : unitPrice;
     const prodName = product.name || product.nombre || 'Producto';
 
@@ -237,23 +236,6 @@ export default function PosView({ onGoInventory }) {
       return;
     }
 
-    const target = cart[index];
-    if (!target) return;
-    const product = products.find((p) => p.id === target.productId);
-    const maxStock = Number(product?.stockUnidades ?? target.maxStockUnits ?? 0);
-
-    let otherUnits = 0;
-    cart.forEach((item, i) => {
-      if (i !== index && item.productId === target.productId) {
-        otherUnits += item.qty * (item.mode === 'caja' ? item.unidadesPorCaja : 1);
-      }
-    });
-    const nextUnits = nextQty * (target.mode === 'caja' ? target.unidadesPorCaja : 1);
-    if (otherUnits + nextUnits > maxStock) {
-      setErrorMsg(`Stock maximo alcanzado para "${target.name}" (${maxStock} uds).`);
-      return;
-    }
-
     setCart((prev) => prev.map((item, i) => (i === index ? { ...item, qty: nextQty } : item)));
   };
 
@@ -262,21 +244,6 @@ export default function PosView({ onGoInventory }) {
     const target = cart[index];
     if (!target || target.mode === nextMode) return;
     const product = products.find((p) => p.id === target.productId);
-    const maxStock = Number(product?.stockUnidades ?? target.maxStockUnits ?? 0);
-
-    let otherUnits = 0;
-    cart.forEach((item, i) => {
-      if (i !== index && item.productId === target.productId) {
-        otherUnits += item.qty * (item.mode === 'caja' ? item.unidadesPorCaja : 1);
-      }
-    });
-    const nextUnits = target.qty * (nextMode === 'caja' ? target.unidadesPorCaja : 1);
-    if (otherUnits + nextUnits > maxStock) {
-      setErrorMsg(
-        `No hay stock suficiente para cambiar a cajas (${otherUnits + nextUnits} uds requeridas, ${maxStock} disponibles).`,
-      );
-      return;
-    }
 
     const nextPrice =
       nextMode === 'caja'
@@ -319,10 +286,82 @@ export default function PosView({ onGoInventory }) {
     return round2(receivedNum);
   }, [receivedNum, receivedCurrency, currentRate]);
 
+  const mixtoBreakdown = useMemo(() => {
+    const rate = currentRate > 0 ? currentRate : 0;
+    const usdCash = Math.max(0, round2(Number(mixtoAmounts.efectivo_usd || 0)));
+    const pmBs = Math.max(0, round2(Number(mixtoAmounts.pago_movil || 0)));
+    const zelleUsd = Math.max(0, round2(Number(mixtoAmounts.zelle || 0)));
+    const bsCash = Math.max(0, round2(Number(mixtoAmounts.efectivo_bs || 0)));
+    const puntoBs = Math.max(0, round2(Number(mixtoAmounts.punto || 0)));
+
+    const pmUsd = rate > 0 && pmBs > 0 ? round2(pmBs / rate) : 0;
+    const bsCashUsd = rate > 0 && bsCash > 0 ? round2(bsCash / rate) : 0;
+    const puntoUsd = rate > 0 && puntoBs > 0 ? round2(puntoBs / rate) : 0;
+
+    const cleanRef = reference.trim();
+    const splits = [];
+    if (usdCash > 0) {
+      splits.push({
+        method: 'efectivo_usd',
+        amountUsd: usdCash,
+        amountBs: round2(usdCash * rate),
+        ref: '',
+      });
+    }
+    if (pmBs > 0) {
+      splits.push({
+        method: 'pago_movil',
+        amountUsd: pmUsd,
+        amountBs: pmBs,
+        ref: cleanRef,
+      });
+    }
+    if (zelleUsd > 0) {
+      splits.push({
+        method: 'zelle',
+        amountUsd: zelleUsd,
+        amountBs: round2(zelleUsd * rate),
+        ref: cleanRef,
+      });
+    }
+    if (bsCash > 0) {
+      splits.push({
+        method: 'efectivo_bs',
+        amountUsd: bsCashUsd,
+        amountBs: bsCash,
+        ref: '',
+      });
+    }
+    if (puntoBs > 0) {
+      splits.push({
+        method: 'punto',
+        amountUsd: puntoUsd,
+        amountBs: puntoBs,
+        ref: cleanRef,
+      });
+    }
+
+    const mixtoTotalUsd = round2(splits.reduce((acc, sp) => acc + Number(sp.amountUsd || 0), 0));
+    const mixtoMissingUsd = round2(Math.max(0, totalUsd - mixtoTotalUsd));
+    const mixtoChangeUsd = round2(Math.max(0, mixtoTotalUsd - totalUsd));
+
+    return {
+      splits,
+      pmUsd,
+      bsCashUsd,
+      puntoUsd,
+      mixtoTotalUsd,
+      mixtoMissingUsd,
+      mixtoChangeUsd,
+    };
+  }, [mixtoAmounts, currentRate, reference, totalUsd]);
+
   const changeUsd = useMemo(() => {
-    if (paymentMethod === 'fiado' || receivedUsdEquivalent <= 0) return 0;
+    if (paymentMethod === 'fiado') return 0;
+    if (paymentMethod === 'mixto') return mixtoBreakdown.mixtoChangeUsd;
+    if (receivedUsdEquivalent <= 0) return 0;
     return round2(Math.max(0, receivedUsdEquivalent - totalUsd));
-  }, [paymentMethod, receivedUsdEquivalent, totalUsd]);
+  }, [paymentMethod, mixtoBreakdown.mixtoChangeUsd, receivedUsdEquivalent, totalUsd]);
 
   const changeBs = round2(changeUsd * currentRate);
   const cartCount = useMemo(() => cart.reduce((acc, i) => acc + i.qty, 0), [cart]);
@@ -356,6 +395,15 @@ export default function PosView({ onGoInventory }) {
       return;
     }
 
+    if (paymentMethod === 'mixto' && mixtoBreakdown.mixtoTotalUsd <= 0) {
+      setErrorMsg('Ingresa al menos un monto mayor a cero en el desglose de Pago Mixto.');
+      return;
+    }
+
+    const paymentSplits = paymentMethod === 'mixto' ? mixtoBreakdown.splits : [];
+    const finalReceivedUsd =
+      paymentMethod === 'mixto' ? mixtoBreakdown.mixtoTotalUsd : receivedUsdEquivalent;
+
     const initialPaidUsd =
       paymentMethod === 'fiado'
         ? Math.min(totalUsd, Math.max(0, round2(Number(fiadoAbonoUsd || 0))))
@@ -377,7 +425,11 @@ export default function PosView({ onGoInventory }) {
         rateMode: normalizedRateMode,
         customRate: currentRate,
         paymentMethod,
+        paymentSplits,
         paymentRef: reference.trim(),
+        receivedUsd: finalReceivedUsd,
+        changeUsd,
+        changeBs,
         paidUsd: initialPaidUsd,
         notes: saleNote.trim(),
       });
@@ -385,13 +437,14 @@ export default function PosView({ onGoInventory }) {
       setCart([]);
       setDiscountUsd('');
       setReference('');
+      setMixtoAmounts(EMPTY_MIXTO_AMOUNTS);
       setReceivedInput('');
       setFiadoAbonoUsd('');
       setSaleNote('');
       setMobileCartOpen(false);
       setLastSale({
         ...createdSale,
-        receivedUsd: receivedUsdEquivalent,
+        receivedUsd: finalReceivedUsd,
         changeUsd,
         changeBs,
       });
@@ -424,114 +477,126 @@ export default function PosView({ onGoInventory }) {
         )}
       </div>
 
-      <div className="cart-items-scroll">
-        {cart.length === 0 ? (
-          <div className="empty-state" style={{ padding: '26px 14px' }}>
-            <ShoppingBag size={24} />
-            <div style={{ fontSize: 13 }}>Toca + Unidad o + Caja en un producto para agregarlo.</div>
-          </div>
-        ) : (
-          cart.map((item, idx) => {
-            const lineTotal = round2(item.qty * Number(item.unitPriceUsd || 0));
-            return (
-              <div key={`${item.productId}-${item.mode}-${idx}`} className="cart-item-row">
-                <div className="cart-item-top">
-                  <div style={{ minWidth: 0, flex: 1 }}>
-                    <div style={{ fontWeight: 700, fontSize: 13, lineHeight: 1.25 }}>{item.name}</div>
-                    <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
-                      {item.mode === 'caja'
-                        ? `Caja (x${item.unidadesPorCaja} uds) = ${item.qty * item.unidadesPorCaja} uds`
-                        : 'Venta por unidad'}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={() => removeCartItem(idx)}
-                    aria-label="Quitar item"
-                    style={{ padding: 4, color: 'var(--ink-muted)' }}
-                  >
-                    <X size={14} />
-                  </button>
-                </div>
+      <div className="cart-scroll-body">
+        <div className="cart-items-scroll">
+          {cart.length === 0 ? (
+            <div className="empty-state" style={{ padding: '26px 14px' }}>
+              <ShoppingBag size={24} />
+              <div style={{ fontSize: 13 }}>Toca + Unidad o + Caja en un producto para agregarlo.</div>
+            </div>
+          ) : (
+            cart.map((item, idx) => {
+              const lineTotal = round2(item.qty * Number(item.unitPriceUsd || 0));
+              const prodObj = products.find((p) => p.id === item.productId);
+              const registeredStock = Number(prodObj?.stockUnidades ?? item.maxStockUnits ?? 0);
+              const reservedTotal = reservedUnitsByProduct[item.productId] || 0;
+              const exceedsStock = reservedTotal > registeredStock;
 
-                <div className="cart-item-controls">
-                  <div className="qty-stepper">
+              return (
+                <div key={`${item.productId}-${item.mode}-${idx}`} className="cart-item-row">
+                  <div className="cart-item-top">
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <div style={{ fontWeight: 700, fontSize: 13, lineHeight: 1.25 }}>{item.name}</div>
+                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                        {item.mode === 'caja'
+                          ? `Caja (x${item.unidadesPorCaja} uds) = ${item.qty * item.unidadesPorCaja} uds`
+                          : 'Venta por unidad'}
+                      </div>
+                      {exceedsStock && (
+                        <div className="badge badge-warning" style={{ marginTop: 5, fontSize: 10.5 }}>
+                          <AlertTriangle size={11} />
+                          <span>Supera stock registrado ({registeredStock} uds)</span>
+                        </div>
+                      )}
+                    </div>
                     <button
                       type="button"
-                      onClick={() => updateCartItemQty(idx, item.qty - 1)}
-                      aria-label="Restar"
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => removeCartItem(idx)}
+                      aria-label="Quitar item"
+                      style={{ padding: 4, color: 'var(--ink-muted)' }}
                     >
-                      <Minus size={13} />
-                    </button>
-                    <span>{item.qty}</span>
-                    <button
-                      type="button"
-                      onClick={() => updateCartItemQty(idx, item.qty + 1)}
-                      aria-label="Sumar"
-                    >
-                      <Plus size={13} />
+                      <X size={14} />
                     </button>
                   </div>
 
-                  {item.unidadesPorCaja > 1 && (
-                    <div style={{ display: 'inline-flex', border: '1px solid var(--border-strong)', borderRadius: 6, overflow: 'hidden' }}>
+                  <div className="cart-item-controls">
+                    <div className="qty-stepper">
                       <button
                         type="button"
-                        onClick={() => updateCartItemMode(idx, 'unidad')}
-                        style={{
-                          border: 'none',
-                          padding: '4px 7px',
-                          fontSize: 11,
-                          fontWeight: 600,
-                          backgroundColor: item.mode === 'unidad' ? 'var(--sidebar)' : 'var(--surface)',
-                          color: item.mode === 'unidad' ? '#FFF' : 'var(--ink-secondary)',
-                        }}
+                        onClick={() => updateCartItemQty(idx, item.qty - 1)}
+                        aria-label="Restar"
                       >
-                        Ud
+                        <Minus size={13} />
                       </button>
+                      <span>{item.qty}</span>
                       <button
                         type="button"
-                        onClick={() => updateCartItemMode(idx, 'caja')}
-                        style={{
-                          border: 'none',
-                          padding: '4px 7px',
-                          fontSize: 11,
-                          fontWeight: 600,
-                          backgroundColor: item.mode === 'caja' ? 'var(--sidebar)' : 'var(--surface)',
-                          color: item.mode === 'caja' ? '#FFF' : 'var(--ink-secondary)',
-                        }}
+                        onClick={() => updateCartItemQty(idx, item.qty + 1)}
+                        aria-label="Sumar"
                       >
-                        Caja
+                        <Plus size={13} />
                       </button>
                     </div>
-                  )}
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>$</span>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      className="input input-sm mono"
-                      style={{ width: 68, textAlign: 'right', padding: '4px 6px' }}
-                      value={item.unitPriceUsd}
-                      onChange={(e) => updateCartItemPrice(idx, e.target.value)}
-                      title="Precio unitario eventual USD"
-                    />
-                  </div>
+                    {item.unidadesPorCaja > 1 && (
+                      <div style={{ display: 'inline-flex', border: '1px solid var(--border-strong)', borderRadius: 6, overflow: 'hidden' }}>
+                        <button
+                          type="button"
+                          onClick={() => updateCartItemMode(idx, 'unidad')}
+                          style={{
+                            border: 'none',
+                            padding: '4px 7px',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            backgroundColor: item.mode === 'unidad' ? 'var(--sidebar)' : 'var(--surface)',
+                            color: item.mode === 'unidad' ? '#FFF' : 'var(--ink-secondary)',
+                          }}
+                        >
+                          Ud
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateCartItemMode(idx, 'caja')}
+                          style={{
+                            border: 'none',
+                            padding: '4px 7px',
+                            fontSize: 11,
+                            fontWeight: 600,
+                            backgroundColor: item.mode === 'caja' ? 'var(--sidebar)' : 'var(--surface)',
+                            color: item.mode === 'caja' ? '#FFF' : 'var(--ink-secondary)',
+                          }}
+                        >
+                          Caja
+                        </button>
+                      </div>
+                    )}
 
-                  <div className="mono" style={{ fontWeight: 700, fontSize: 13.5, marginLeft: 'auto' }}>
-                    {formatUsd(lineTotal)}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <span style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>$</span>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        className="input input-sm mono"
+                        style={{ width: 68, textAlign: 'right', padding: '4px 6px' }}
+                        value={item.unitPriceUsd}
+                        onChange={(e) => updateCartItemPrice(idx, e.target.value)}
+                        title="Precio unitario eventual USD"
+                      />
+                    </div>
+
+                    <div className="mono" style={{ fontWeight: 700, fontSize: 13.5, marginLeft: 'auto' }}>
+                      {formatUsd(lineTotal)}
+                    </div>
                   </div>
                 </div>
-              </div>
-            );
-          })
-        )}
-      </div>
+              );
+            })
+          )}
+        </div>
 
-      <div className="cart-footer">
+        <div className="cart-footer">
         {errorMsg && (
           <div className="alert alert-danger" style={{ padding: '8px 10px', fontSize: 12 }}>
             <div className="alert-content">
@@ -663,8 +728,7 @@ export default function PosView({ onGoInventory }) {
 
         {(paymentMethod === 'pago_movil' ||
           paymentMethod === 'zelle' ||
-          paymentMethod === 'punto' ||
-          paymentMethod === 'mixto') && (
+          paymentMethod === 'punto') && (
           <div>
             <label className="field-label">Referencia / Comprobante</label>
             <input
@@ -674,6 +738,163 @@ export default function PosView({ onGoInventory }) {
               value={reference}
               onChange={(e) => setReference(e.target.value)}
             />
+          </div>
+        )}
+
+        {paymentMethod === 'mixto' && (
+          <div className="splits-box">
+            <div className="splits-box-header">
+              <span>Desglose Pago Mixto</span>
+              <span className="mono" style={{ color: 'var(--accent-hover)' }}>
+                {formatUsd(mixtoBreakdown.mixtoTotalUsd)} / {formatUsd(totalUsd)}
+              </span>
+            </div>
+
+            <div className="splits-grid">
+              <div className="splits-field">
+                <label className="splits-label" htmlFor="mixto-usd">
+                  Efectivo USD ($)
+                </label>
+                <input
+                  id="mixto-usd"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  className="input input-sm mono"
+                  placeholder="0.00"
+                  value={mixtoAmounts.efectivo_usd}
+                  onChange={(e) =>
+                    setMixtoAmounts((prev) => ({ ...prev, efectivo_usd: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="splits-field">
+                <label className="splits-label" htmlFor="mixto-zelle">
+                  Zelle ($)
+                </label>
+                <input
+                  id="mixto-zelle"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  className="input input-sm mono"
+                  placeholder="0.00"
+                  value={mixtoAmounts.zelle}
+                  onChange={(e) =>
+                    setMixtoAmounts((prev) => ({ ...prev, zelle: e.target.value }))
+                  }
+                />
+              </div>
+
+              <div className="splits-field">
+                <label className="splits-label" htmlFor="mixto-pm">
+                  Pago Movil (Bs)
+                </label>
+                <input
+                  id="mixto-pm"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  className="input input-sm mono"
+                  placeholder="0.00"
+                  value={mixtoAmounts.pago_movil}
+                  onChange={(e) =>
+                    setMixtoAmounts((prev) => ({ ...prev, pago_movil: e.target.value }))
+                  }
+                />
+                {mixtoBreakdown.pmUsd > 0 && (
+                  <span className="splits-hint">{formatUsd(mixtoBreakdown.pmUsd)}</span>
+                )}
+              </div>
+
+              <div className="splits-field">
+                <label className="splits-label" htmlFor="mixto-bs">
+                  Efectivo Bs (Bs)
+                </label>
+                <input
+                  id="mixto-bs"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  className="input input-sm mono"
+                  placeholder="0.00"
+                  value={mixtoAmounts.efectivo_bs}
+                  onChange={(e) =>
+                    setMixtoAmounts((prev) => ({ ...prev, efectivo_bs: e.target.value }))
+                  }
+                />
+                {mixtoBreakdown.bsCashUsd > 0 && (
+                  <span className="splits-hint">{formatUsd(mixtoBreakdown.bsCashUsd)}</span>
+                )}
+              </div>
+
+              <div className="splits-field">
+                <label className="splits-label" htmlFor="mixto-punto">
+                  Punto (Bs)
+                </label>
+                <input
+                  id="mixto-punto"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  className="input input-sm mono"
+                  placeholder="0.00"
+                  value={mixtoAmounts.punto}
+                  onChange={(e) =>
+                    setMixtoAmounts((prev) => ({ ...prev, punto: e.target.value }))
+                  }
+                />
+                {mixtoBreakdown.puntoUsd > 0 && (
+                  <span className="splits-hint">{formatUsd(mixtoBreakdown.puntoUsd)}</span>
+                )}
+              </div>
+
+              <div className="splits-field">
+                <label className="splits-label" htmlFor="mixto-ref">
+                  Referencia Pago Movil / Zelle
+                </label>
+                <input
+                  id="mixto-ref"
+                  type="text"
+                  className="input input-sm mono"
+                  placeholder="Ultimos digitos"
+                  value={reference}
+                  onChange={(e) => setReference(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="splits-summary">
+              <div className="row-between">
+                <span style={{ color: 'var(--ink-secondary)' }}>Cubierto total</span>
+                <span className="mono" style={{ fontWeight: 700 }}>
+                  {formatUsd(mixtoBreakdown.mixtoTotalUsd)}
+                </span>
+              </div>
+              {mixtoBreakdown.mixtoMissingUsd > 0 ? (
+                <div className="row-between" style={{ color: 'var(--warning)', fontWeight: 700 }}>
+                  <span>Falta por cubrir</span>
+                  <span className="mono">
+                    {formatUsd(mixtoBreakdown.mixtoMissingUsd)} /{' '}
+                    {formatBs(round2(mixtoBreakdown.mixtoMissingUsd * currentRate))}
+                  </span>
+                </div>
+              ) : mixtoBreakdown.mixtoChangeUsd > 0 ? (
+                <div className="row-between" style={{ color: 'var(--success)', fontWeight: 700 }}>
+                  <span>Vuelto mixto</span>
+                  <span className="mono">
+                    {formatUsd(mixtoBreakdown.mixtoChangeUsd)} /{' '}
+                    {formatBs(round2(mixtoBreakdown.mixtoChangeUsd * currentRate))}
+                  </span>
+                </div>
+              ) : mixtoBreakdown.mixtoTotalUsd > 0 ? (
+                <div className="row-between" style={{ color: 'var(--success)', fontWeight: 700 }}>
+                  <span>Estado</span>
+                  <span>Monto completo cubierto</span>
+                </div>
+              ) : null}
+            </div>
           </div>
         )}
 
@@ -690,7 +911,7 @@ export default function PosView({ onGoInventory }) {
               onChange={(e) => setFiadoAbonoUsd(e.target.value)}
             />
           </div>
-        ) : (
+        ) : paymentMethod !== 'mixto' ? (
           <div>
             <div className="row-between" style={{ marginBottom: 4 }}>
               <label className="field-label" style={{ margin: 0 }}>Monto recibido (vuelto)</label>
@@ -713,7 +934,7 @@ export default function PosView({ onGoInventory }) {
               onChange={(e) => setReceivedInput(e.target.value)}
             />
           </div>
-        )}
+        ) : null}
 
         <input
           type="text"
@@ -786,6 +1007,7 @@ export default function PosView({ onGoInventory }) {
                 : `Cobrar ${formatUsd(totalUsd)}`}
           </span>
         </button>
+        </div>
       </div>
     </>
   );
@@ -1067,7 +1289,6 @@ export default function PosView({ onGoInventory }) {
                               <button
                                 type="button"
                                 className="btn btn-dark btn-sm"
-                                disabled={stock <= 0}
                                 onClick={() => addToCart(p, 'unidad')}
                               >
                                 <Plus size={14} />
@@ -1077,11 +1298,12 @@ export default function PosView({ onGoInventory }) {
                                 <button
                                   type="button"
                                   className="btn btn-soft-accent btn-sm"
-                                  disabled={stock < unitsPerBox}
                                   onClick={() => addToCart(p, 'caja')}
                                 >
                                   <Plus size={14} />
-                                  <span>Caja (x{unitsPerBox})</span>
+                                  <span>
+                                    Caja <span className="btn-box-count">(x{unitsPerBox})</span>
+                                  </span>
                                 </button>
                               )}
                             </div>
@@ -1111,7 +1333,7 @@ export default function PosView({ onGoInventory }) {
         >
           <ShoppingBag size={18} />
           <span>Ticket ({cartCount})</span>
-          <span className="mono">{formatUsd(totalUsd)}</span>
+          <span className="mono pos-fab-total">{formatUsd(totalUsd)}</span>
         </button>
       )}
 
@@ -1123,7 +1345,7 @@ export default function PosView({ onGoInventory }) {
             if (e.target === e.currentTarget) setMobileCartOpen(false);
           }}
         >
-          <div className="modal-panel" style={{ maxHeight: '92vh' }}>
+          <div className="modal-panel pos-mobile-cart-modal">
             <div style={{ display: 'flex', justifyContent: 'flex-end', padding: '8px 12px 0' }}>
               <button
                 type="button"

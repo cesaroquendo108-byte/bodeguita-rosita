@@ -65,6 +65,8 @@ export default function DashboardView({ onGoTab }) {
   } = useStore();
 
   const [period, setPeriod] = useState('hoy');
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState('');
 
   const activeProducts = useMemo(
     () => products.filter((p) => p?.activo !== false),
@@ -158,12 +160,37 @@ export default function DashboardView({ onGoTab }) {
 
       if (s.paymentMethod !== 'fiado') {
         if (!isInPeriod(s.createdAt, period)) continue;
-        const mKey = totals[s.paymentMethod] ? s.paymentMethod : 'efectivo_usd';
-        const amtUsd = Number(s.paidUsd ?? s.totalUsd ?? 0);
-        const rate = Number(s.rateApplied || activeRate || 0);
-        totals[mKey].usd = round2(totals[mKey].usd + amtUsd);
-        totals[mKey].bs = round2(totals[mKey].bs + amtUsd * rate);
-        totals[mKey].count += 1;
+        const rate = Number(s.rateApplied || s.rate || s.rateUsed || activeRate || 0);
+        const validSplits =
+          s.paymentMethod === 'mixto' && Array.isArray(s.paymentSplits)
+            ? s.paymentSplits.filter(
+                (sp) => Number(sp?.amountUsd || 0) > 0 || Number(sp?.amountBs || 0) > 0,
+              )
+            : [];
+
+        if (s.paymentMethod === 'mixto' && validSplits.length > 0) {
+          const usedMethods = new Set();
+          for (const sp of validSplits) {
+            const rawMethod = String(sp?.method || '').trim();
+            const mKey = totals[rawMethod] && rawMethod !== 'mixto' ? rawMethod : 'efectivo_usd';
+            const spUsdRaw = Number(sp?.amountUsd || 0);
+            const spBsRaw = Number(sp?.amountBs || 0);
+            const spUsd = spUsdRaw > 0 ? spUsdRaw : rate > 0 ? round2(spBsRaw / rate) : 0;
+            const spBs = spBsRaw > 0 ? spBsRaw : round2(spUsd * rate);
+            totals[mKey].usd = round2(totals[mKey].usd + spUsd);
+            totals[mKey].bs = round2(totals[mKey].bs + spBs);
+            usedMethods.add(mKey);
+          }
+          for (const mKey of usedMethods) {
+            totals[mKey].count += 1;
+          }
+        } else {
+          const mKey = totals[s.paymentMethod] ? s.paymentMethod : 'efectivo_usd';
+          const amtUsd = Number(s.paidUsd ?? s.totalUsd ?? 0);
+          totals[mKey].usd = round2(totals[mKey].usd + amtUsd);
+          totals[mKey].bs = round2(totals[mKey].bs + amtUsd * rate);
+          totals[mKey].count += 1;
+        }
       } else {
         // Para fiados, sumar abonos registrados dentro del periodo
         const payList = Array.isArray(s.payments) ? s.payments : [];
@@ -179,7 +206,9 @@ export default function DashboardView({ onGoTab }) {
       }
     }
 
-    const list = Object.values(totals);
+    const list = Object.values(totals).filter(
+      (row) => row.id !== 'mixto' || row.usd > 0 || row.count > 0,
+    );
     const totalCollectedUsd = round2(list.reduce((acc, r) => acc + r.usd, 0));
     const totalCollectedBs = round2(list.reduce((acc, r) => acc + r.bs, 0));
     return { list, totalCollectedUsd, totalCollectedBs };
@@ -225,12 +254,19 @@ export default function DashboardView({ onGoTab }) {
     [activeProducts],
   );
 
-  const handleExport = () => {
-    if (typeof exportSalesExcel === 'function') {
-      exportSalesExcel(periodSales, periodExpenses, {
+  const handleExport = async () => {
+    if (typeof exportSalesExcel !== 'function' || exporting) return;
+    setExportError('');
+    setExporting(true);
+    try {
+      await exportSalesExcel(periodSales, periodExpenses, {
         ...settings,
         bcvRate: activeRate || settings?.rateBcv,
       });
+    } catch (err) {
+      setExportError(String(err?.message || 'No se pudo exportar el cierre a Excel.'));
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -258,12 +294,26 @@ export default function DashboardView({ onGoTab }) {
             ))}
           </div>
 
-          <button type="button" className="btn btn-dark btn-sm" onClick={handleExport}>
+          <button
+            type="button"
+            className="btn btn-dark btn-sm"
+            onClick={handleExport}
+            disabled={exporting}
+          >
             <Download size={14} />
-            <span>Exportar cierre Excel</span>
+            <span>{exporting ? 'Exportando...' : 'Exportar cierre Excel'}</span>
           </button>
         </div>
       </div>
+
+      {exportError && (
+        <div className="alert alert-danger">
+          <div className="alert-content">
+            <AlertTriangle size={16} />
+            <span>{exportError}</span>
+          </div>
+        </div>
+      )}
 
       {/* KPIs */}
       <div className="kpi-grid">
