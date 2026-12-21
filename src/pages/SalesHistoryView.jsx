@@ -1,9 +1,10 @@
 import { useDeferredValue, useMemo, useState } from 'react';
 import { Receipt, Search, X, AlertTriangle, Check } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs, formatUsd } from '../lib/rates.js';
+import { formatBs, formatUsd, formatCaracasDateTime } from '../lib/rates.js';
 import { matchesSearchQuery } from '../lib/search.js';
 import { can, ACTIONS } from '../lib/permissions.js';
+import ReturnSaleModal from '../components/ReturnSaleModal.jsx';
 import ReceiptModal from '../components/ReceiptModal.jsx';
 
 const STATUS_FILTERS = [
@@ -49,6 +50,8 @@ export default function SalesHistoryView() {
   const [methodFilter, setMethodFilter] = useState('all');
 
   const [receiptSale, setReceiptSale] = useState(null);
+  const [returnTarget, setReturnTarget] = useState(null);
+  const [cancelError, setCancelError] = useState('');
   const [cancelTarget, setCancelTarget] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelConfirmText, setCancelConfirmText] = useState('');
@@ -115,11 +118,14 @@ export default function SalesHistoryView() {
     if (!cancelTarget || !canVoidSale || !isCancelConfirmed) return;
     setCancelling(true);
     try {
-      await cancelSale(cancelTarget.id, cancelReason.trim());
+      const result = await cancelSale(cancelTarget.id, cancelReason.trim());
+      if (!result) throw new Error('La venta ya fue anulada.');
       setStatusMsg(
         `Venta ${cancelTarget.folio || cancelTarget.id} anulada y stock restaurado.`,
       );
       closeCancelModal();
+    } catch (err) {
+      setCancelError(err.message);
     } finally {
       setCancelling(false);
     }
@@ -212,7 +218,7 @@ export default function SalesHistoryView() {
           </div>
         </div>
       ) : (
-        <div className="table-wrap">
+        <div className="table-wrap sales-history">
           <table className="data-table">
             <thead>
               <tr>
@@ -232,16 +238,7 @@ export default function SalesHistoryView() {
                   (acc, it) => acc + Number(it.unitsDeducted || it.qty || 0),
                   0,
                 );
-                const dateText = (() => {
-                  try {
-                    return new Date(s.createdAt).toLocaleString('es-VE', {
-                      dateStyle: 'short',
-                      timeStyle: 'short',
-                    });
-                  } catch {
-                    return '-';
-                  }
-                })();
+                const dateText = formatCaracasDateTime(s.createdAt);
                 const isVoided = s.status === 'anulada';
                 const totalBs = Number(
                   s.totalBs || Number(s.totalUsd || 0) * Number(s.rateApplied || activeRate || 0),
@@ -301,7 +298,25 @@ export default function SalesHistoryView() {
                       )}
                     </td>
 
-                    <td>{statusBadge(s)}</td>
+                    <td>
+                      {statusBadge(s)}
+                      {s.returns?.length > 0 && (
+                        <details className="sale-returns">
+                          <summary className="badge badge-warning">
+                            {s.cancelledByReturn ? 'Dev. total' : 'Dev. parcial'} ({s.returns.length})
+                          </summary>
+                          {s.returns.map((entry) => (
+                            <div key={entry.id}>
+                              {entry.qty} x {entry.name} · {formatUsd(entry.amountUsd)}
+                              <div>{entry.reason} · {formatCaracasDateTime(entry.createdAt)}</div>
+                              {entry.refundUsd > 0 && (
+                                <div>Reintegro por {METHOD_LABELS[entry.refundMethod]} {entry.accountLabel} · {formatUsd(entry.refundUsd)}</div>
+                              )}
+                            </div>
+                          ))}
+                        </details>
+                      )}
+                    </td>
 
                     <td style={{ textAlign: 'right' }}>
                       <div className="mono" style={{ fontWeight: 800 }}>
@@ -313,7 +328,7 @@ export default function SalesHistoryView() {
                     </td>
 
                     <td style={{ textAlign: 'right' }}>
-                      <div className="row-gap" style={{ justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
+                      <div className="row-gap" style={{ justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                         <button
                           type="button"
                           className="btn btn-outline btn-xs"
@@ -323,11 +338,17 @@ export default function SalesHistoryView() {
                           <span>Recibo</span>
                         </button>
 
+                        {!isVoided && canVoidSale && items.length > 0 && (
+                          <button type="button" className="btn btn-outline btn-xs" onClick={() => setReturnTarget(s)}>
+                            Devolver item
+                          </button>
+                        )}
                         {!isVoided && canVoidSale && (
                           <button
                             type="button"
                             className="btn btn-soft-danger btn-xs"
                             onClick={() => {
+                              setCancelError('');
                               setCancelTarget(s);
                               setCancelReason('');
                               setCancelConfirmText('');
@@ -348,6 +369,15 @@ export default function SalesHistoryView() {
 
       {/* Receipt Modal */}
       {receiptSale && <ReceiptModal sale={receiptSale} onClose={() => setReceiptSale(null)} />}
+
+      {returnTarget && canVoidSale && (
+        <ReturnSaleModal sale={returnTarget} onClose={() => setReturnTarget(null)}
+          onSaved={(result) => {
+            setStatusMsg('Devolución registrada en ' + result.folio + '. Inventario actualizado.');
+            setReturnTarget(null);
+          }}
+        />
+      )}
 
       {/* Cancel Sale Modal */}
       {cancelTarget && canVoidSale && (
@@ -411,6 +441,7 @@ export default function SalesHistoryView() {
                 />
               </div>
 
+              {cancelError && <div className="alert alert-danger" role="alert">{cancelError}</div>}
               <div className="modal-footer" style={{ margin: '0 -18px -16px' }}>
                 <button
                   type="button"

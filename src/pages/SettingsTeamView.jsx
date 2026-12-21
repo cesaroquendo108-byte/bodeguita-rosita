@@ -12,9 +12,11 @@ import {
   Plus,
   X,
   Smartphone,
+  Lock,
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs } from '../lib/rates.js';
+import { can, ACTIONS } from '../lib/permissions.js';
+import { currentCaracasDate, formatBs, parseVeNumber } from '../lib/rates.js';
 
 const ROLE_LABELS = {
   admin: 'Administrador',
@@ -40,6 +42,8 @@ export default function SettingsTeamView() {
     setRole,
     removeRole,
   } = useStore();
+
+  const canManageSettings = can(role, ACTIONS.SETTINGS_MANAGE, { isDemo });
 
   const [businessName, setBusinessName] = useState(settings.businessName || 'Bodeguita Rosita');
   const [rif, setRif] = useState(settings.rif || '');
@@ -100,11 +104,12 @@ export default function SettingsTeamView() {
 
   const handleSaveSettings = async (e) => {
     e.preventDefault();
+    if (!canManageSettings) return;
     setErrorMsg('');
     setStatusMsg('');
 
-    const bcvNum = Number(rateBcv || 0);
-    const parNum = Number(rateParalelo || 0);
+    const bcvNum = parseVeNumber(rateBcv, 0);
+    const parNum = parseVeNumber(rateParalelo, 0);
     if (!Number.isFinite(bcvNum) || bcvNum <= 0 || !Number.isFinite(parNum) || parNum <= 0) {
       setErrorMsg('Las tasas BCV y Paralelo deben ser mayores a cero.');
       return;
@@ -149,6 +154,7 @@ export default function SettingsTeamView() {
 
   const handleSavePagoMovil = async (e) => {
     e.preventDefault();
+    if (!canManageSettings) return;
     setErrorMsg('');
     setStatusMsg('');
     setSavingPagoMovil(true);
@@ -179,12 +185,14 @@ export default function SettingsTeamView() {
   };
 
   const handleUpdatePmField = (idx, field, val) => {
+    if (!canManageSettings) return;
     setPagoMovilAccounts((prev) =>
       prev.map((item, i) => (i === idx ? { ...item, [field]: val } : item)),
     );
   };
 
   const handleAddPmAccount = () => {
+    if (!canManageSettings) return;
     setPagoMovilAccounts((prev) => [
       ...prev,
       {
@@ -199,6 +207,7 @@ export default function SettingsTeamView() {
   };
 
   const handleRemovePmAccount = (idx) => {
+    if (!canManageSettings) return;
     setPagoMovilAccounts((prev) => prev.filter((_, i) => i !== idx));
   };
 
@@ -262,7 +271,7 @@ export default function SettingsTeamView() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `pirocontrol-respaldo-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `bodeguita-rosita-respaldo-${currentCaracasDate()}.json`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -273,7 +282,7 @@ export default function SettingsTeamView() {
   const handleImportBackup = async (e) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!canManageSettings || !file) return;
     setErrorMsg('');
     setStatusMsg('');
     try {
@@ -289,13 +298,16 @@ export default function SettingsTeamView() {
   };
 
   const handleResetSeed = () => {
-    if (
-      !window.confirm(
-        'Restablecer el catalogo al inventario inicial de 32 fotos? Se reemplazara la lista actual de productos.',
-      )
-    ) {
+    if (!canManageSettings) return;
+    const confirmation = window.prompt(
+      'Atencion: se reemplazara la lista actual de productos y precios por el catalogo inicial. Escribe RESTABLECER en mayusculas para confirmar:',
+    );
+    if (confirmation === null) return;
+    if (String(confirmation).trim() !== 'RESTABLECER') {
+      setErrorMsg('Confirmacion cancelada: debes escribir RESTABLECER exactamente.');
       return;
     }
+    setErrorMsg('');
     resetCatalogToSeed();
     setStatusMsg('Catalogo restablecido a los productos iniciales.');
   };
@@ -327,6 +339,19 @@ export default function SettingsTeamView() {
           </p>
         </div>
       </div>
+
+      {!canManageSettings && (
+        <div className="alert alert-warning">
+          <div className="alert-content">
+            <Lock size={16} />
+            <span>
+              Modo colaborador: puedes actualizar la tasa BCV del dia y descargar respaldos, pero la
+              configuracion del negocio, cuentas de Pago Movil, importacion de respaldos y
+              restablecimiento de catalogo estan reservados a administradores.
+            </span>
+          </div>
+        </div>
+      )}
 
       {statusMsg && (
         <div className="alert alert-success">
@@ -374,6 +399,7 @@ export default function SettingsTeamView() {
               type="text"
               className="input"
               value={businessName}
+              disabled={!canManageSettings}
               onChange={(e) => setBusinessName(e.target.value)}
             />
           </div>
@@ -384,6 +410,7 @@ export default function SettingsTeamView() {
               className="input mono"
               placeholder="Ej. J-12345678-9"
               value={rif}
+              disabled={!canManageSettings}
               onChange={(e) => setRif(e.target.value)}
             />
           </div>
@@ -397,6 +424,7 @@ export default function SettingsTeamView() {
               className="input mono"
               placeholder="Ej. 0414-0000000"
               value={phone}
+              disabled={!canManageSettings}
               onChange={(e) => setPhone(e.target.value)}
             />
           </div>
@@ -407,6 +435,7 @@ export default function SettingsTeamView() {
               className="input"
               placeholder="Opcional para notas de entrega"
               value={address}
+              disabled={!canManageSettings}
               onChange={(e) => setAddress(e.target.value)}
             />
           </div>
@@ -418,6 +447,7 @@ export default function SettingsTeamView() {
             type="text"
             className="input"
             value={whatsappFooter}
+            disabled={!canManageSettings}
             onChange={(e) => setWhatsappFooter(e.target.value)}
           />
         </div>
@@ -426,22 +456,22 @@ export default function SettingsTeamView() {
           <div>
             <label className="field-label">Tasa BCV (Bs/$)</label>
             <input
-              type="number"
-              min="0.01"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               className="input mono"
               value={rateBcv}
+              disabled={!canManageSettings}
               onChange={(e) => setRateBcv(e.target.value)}
             />
           </div>
           <div>
             <label className="field-label">Tasa Paralelo / USDT (Bs/$)</label>
             <input
-              type="number"
-              min="0.01"
-              step="0.01"
+              type="text"
+              inputMode="decimal"
               className="input mono"
               value={rateParalelo}
+              disabled={!canManageSettings}
               onChange={(e) => setRateParalelo(e.target.value)}
             />
           </div>
@@ -450,6 +480,7 @@ export default function SettingsTeamView() {
             <select
               className="select"
               value={defaultRateMode}
+              disabled={!canManageSettings}
               onChange={(e) => setDefaultRateMode(e.target.value)}
             >
               <option value="bcv">BCV Oficial</option>
@@ -464,8 +495,12 @@ export default function SettingsTeamView() {
               ? `Ultima referencia de tasa: ${String(settings.rateUpdatedAt).slice(0, 19).replace('T', ' ')}`
               : 'Sin fecha de actualizacion automatica'}
           </div>
-          <button type="submit" className="btn btn-primary" disabled={savingSettings}>
-            <Check size={15} />
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={!canManageSettings || savingSettings}
+          >
+            {!canManageSettings ? <Lock size={15} /> : <Check size={15} />}
             <span>{savingSettings ? 'Guardando...' : 'Guardar configuracion'}</span>
           </button>
         </div>
@@ -481,6 +516,7 @@ export default function SettingsTeamView() {
           <button
             type="button"
             className="btn btn-outline btn-xs"
+            disabled={!canManageSettings}
             onClick={handleAddPmAccount}
           >
             <Plus size={13} />
@@ -507,11 +543,12 @@ export default function SettingsTeamView() {
                   <input
                     type="checkbox"
                     checked={acc.active !== false}
+                    disabled={!canManageSettings}
                     onChange={(e) => handleUpdatePmField(idx, 'active', e.target.checked)}
                   />
                   <span>Activa en recibos y caja</span>
                 </label>
-                {pagoMovilAccounts.length > 1 && (
+                {canManageSettings && pagoMovilAccounts.length > 1 && (
                   <button
                     type="button"
                     className="btn btn-ghost btn-xs"
@@ -531,6 +568,7 @@ export default function SettingsTeamView() {
                     className="input input-sm"
                     placeholder="Ej. Mama / Papa"
                     value={acc.label || ''}
+                    disabled={!canManageSettings}
                     onChange={(e) => handleUpdatePmField(idx, 'label', e.target.value)}
                   />
                 </div>
@@ -541,6 +579,7 @@ export default function SettingsTeamView() {
                     className="input input-sm"
                     placeholder="Ej. BDV"
                     value={acc.bank || ''}
+                    disabled={!canManageSettings}
                     onChange={(e) => handleUpdatePmField(idx, 'bank', e.target.value)}
                   />
                 </div>
@@ -551,6 +590,7 @@ export default function SettingsTeamView() {
                     className="input input-sm mono"
                     placeholder="04120000000"
                     value={acc.phone || ''}
+                    disabled={!canManageSettings}
                     onChange={(e) => handleUpdatePmField(idx, 'phone', e.target.value)}
                   />
                 </div>
@@ -561,6 +601,7 @@ export default function SettingsTeamView() {
                     className="input input-sm mono"
                     placeholder="11165218"
                     value={acc.cedula || ''}
+                    disabled={!canManageSettings}
                     onChange={(e) => handleUpdatePmField(idx, 'cedula', e.target.value)}
                   />
                 </div>
@@ -573,8 +614,12 @@ export default function SettingsTeamView() {
           <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
             Las cuentas activas aparecen para copiar en Caja POS y en comprobantes/cobros por WhatsApp.
           </div>
-          <button type="submit" className="btn btn-primary" disabled={savingPagoMovil}>
-            <Check size={15} />
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={!canManageSettings || savingPagoMovil}
+          >
+            {!canManageSettings ? <Lock size={15} /> : <Check size={15} />}
             <span>{savingPagoMovil ? 'Guardando...' : 'Guardar Pago Movil'}</span>
           </button>
         </div>
@@ -721,52 +766,58 @@ export default function SettingsTeamView() {
       </div>
 
       {/* Backups & Catalog Seed Reset */}
-      <div className="cards-grid-2">
+      <div className={canManageSettings ? 'cards-grid-2' : 'stack-md'}>
         <div className="card card-pad stack-sm">
           <h2 className="card-title" style={{ margin: 0 }}>
             <Download size={17} color="var(--accent)" />
             <span>Respaldo JSON completo</span>
           </h2>
           <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)' }}>
-            Exporta o restaura productos, ventas, clientes, gastos, movimientos y tasas.
+            {canManageSettings
+              ? 'Exporta o restaura productos, ventas, clientes, gastos, movimientos y tasas.'
+              : 'Descarga una copia de seguridad local en formato JSON.'}
           </p>
           <div className="row-gap" style={{ marginTop: 6 }}>
             <button type="button" className="btn btn-dark btn-sm" onClick={handleDownloadBackup}>
               <Download size={14} />
               <span>Descargar JSON</span>
             </button>
-            <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
-              <Upload size={14} />
-              <span>Importar JSON</span>
-              <input
-                type="file"
-                accept=".json,application/json"
-                style={{ display: 'none' }}
-                onChange={handleImportBackup}
-              />
-            </label>
+            {canManageSettings && (
+              <label className="btn btn-outline btn-sm" style={{ cursor: 'pointer' }}>
+                <Upload size={14} />
+                <span>Importar JSON</span>
+                <input
+                  type="file"
+                  accept=".json,application/json"
+                  style={{ display: 'none' }}
+                  onChange={handleImportBackup}
+                />
+              </label>
+            )}
           </div>
         </div>
 
-        <div className="card card-pad stack-sm">
-          <h2 className="card-title" style={{ margin: 0 }}>
-            <RotateCcw size={17} color="var(--danger)" />
-            <span>Restablecer catalogo inicial</span>
-          </h2>
-          <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)' }}>
-            Vuelve a cargar el catalogo base de 32 articulos con sus fotos y empaques originales.
-          </p>
-          <div style={{ marginTop: 6 }}>
-            <button
-              type="button"
-              className="btn btn-soft-danger btn-sm"
-              onClick={handleResetSeed}
-            >
-              <RotateCcw size={14} />
-              <span>Restablecer catalogo</span>
-            </button>
+        {canManageSettings && (
+          <div className="card card-pad stack-sm">
+            <h2 className="card-title" style={{ margin: 0 }}>
+              <RotateCcw size={17} color="var(--danger)" />
+              <span>Restablecer catalogo inicial</span>
+            </h2>
+            <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-secondary)' }}>
+              Vuelve a cargar el catalogo base con sus fotos y empaques originales (requiere confirmacion escrita).
+            </p>
+            <div style={{ marginTop: 6 }}>
+              <button
+                type="button"
+                className="btn btn-soft-danger btn-sm"
+                onClick={handleResetSeed}
+              >
+                <RotateCcw size={14} />
+                <span>Restablecer catalogo</span>
+              </button>
+            </div>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );

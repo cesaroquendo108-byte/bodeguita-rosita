@@ -30,6 +30,9 @@ import pb, {
   pingPB,
   uploadProductMedia as pbUploadProductMedia,
 } from '../lib/pocketbase.js';
+import { abonoTotals } from '../lib/abono.js';
+import { comboTotals } from '../lib/combos.js';
+import { buildCashClosing } from '../lib/cashClosing.js';
 import { can, ACTIONS } from '../lib/permissions.js';
 import {
   fetchBcvRate,
@@ -37,12 +40,21 @@ import {
   round2,
   formatUsd,
   formatBs,
+  formatCaracasDateTime,
 } from '../lib/rates.js';
 
 const StoreContext = createContext(null);
 
 const OWNER_EMAIL = 'cesaroquendo10@gmail.com';
-const DATASETS = ['products', 'sales', 'customers', 'expenses', 'movements', 'settings'];
+const DATASETS = [
+  'products',
+  'sales',
+  'customers',
+  'expenses',
+  'movements',
+  'closings',
+  'settings',
+];
 
 const LS_KEYS = {
   products: 'piro_v1_products',
@@ -50,6 +62,7 @@ const LS_KEYS = {
   customers: 'piro_v1_customers',
   expenses: 'piro_v1_expenses',
   movements: 'piro_v1_movements',
+  closings: 'piro_v1_closings',
   settings: 'piro_v1_settings',
   pendingSync: 'piro_v1_pending_sync',
   demo: 'piro_v1_demo',
@@ -248,6 +261,8 @@ function normalizePendingState(raw) {
   if (raw.dirty && typeof raw.dirty === 'object') {
     return {
       dirty: { ...raw.dirty },
+      ...(raw.dirty.products && typeof raw.productBase === 'string' ? { productBase: raw.productBase } : {}),
+      ...(raw.dirty.products && typeof raw.productAttempt === 'string' ? { productAttempt: raw.productAttempt } : {}),
       deleted: raw.deleted && typeof raw.deleted === 'object' ? { ...raw.deleted } : {},
     };
   }
@@ -344,41 +359,481 @@ function getUnitCostUsd(prod) {
   return 0;
 }
 
-function mergePendingDataset(name, localData, serverData, deletedIds = []) {
+function parseIsoMs(val) {
+  if (!val) return 0;
+  const t = Date.parse(String(val));
+  return Number.isFinite(t) ? t : 0;
+}
+
+export function normalizeComboItems(rawItems) {
+  if (!Array.isArray(rawItems)) return [];
+  const out = [];
+  for (const it of rawItems) {
+    if (!it || typeof it !== 'object') continue;
+    const productId = String(it.productId || it.id || '').trim();
+    if (!productId) continue;
+    const qty = Number(it.qty ?? it.quantity);
+    if (!Number.isSafeInteger(qty) || qty < 1) {
+      throw new Error('Cada componente necesita una cantidad entera positiva.');
+    }
+    const name = String(it.name || it.productName || it.nombre || '').trim();
+    out.push({ productId, name, qty });
+  }
+  return out;
+}
+
+function validateCombo(product, byId) {
+  const items = normalizeComboItems(product.comboItems);
+  if (!items.length || items.length !== product.comboItems.length) {
+    throw new Error('Agrega al menos un componente válido al combo.');
+  }
+  const seen = new Set();
+  return items.map(({ productId, qty }) => {
+    const component = byId.get(productId);
+    if (!component || component.isCombo || component.activo === false || productId === product.id) {
+      throw new Error('El combo contiene un producto no disponible.');
+    }
+    if (seen.has(productId)) throw new Error('Agrupa las cantidades del componente repetido.');
+    seen.add(productId);
+    return { productId, qty, name: getProductName(component) };
+  });
+}
+
+function ensureNotComponent(id, products) {
+  const parent = products.find((p) => p.isCombo && p.comboItems?.some((c) => c.productId === id));
+  if (parent) throw new Error('Primero retira este producto del combo ' + getProductName(parent) + '.');
+}
+
+// Conservar las últimas operaciones de cada producto permite reconocer una escritura
+// confirmada por PocketBase aunque se corte la red antes de recibir su respuesta.
+function stockHistory(product, additions) {
+  const previous = Array.isArray(product.stockOperations) ? product.stockOperations : [];
+  const operations = [...new Set([...previous, ...additions])].slice(-32);
+  return operations.length ? { stockOperations: operations } : {};
+}
+
+function mergeNamedRecordsById(listA = [], listB = []) {
+  const map = new Map();
+  const order = [];
+
+  const ingest = (entry) => {
+    if (!entry || typeof entry !== 'object') return;
+    const key = entry.id
+      ? String(entry.id)
+      : `${entry.createdAt || ''}|${entry.amountUsd ?? entry.qty ?? ''}|${entry.method || entry.productId || ''}|${entry.ref || ''}`;
+    if (!map.has(key)) {
+      order.push(key);
+      map.set(key, entry);
+      return;
+    }
+    const prev = map.get(key);
+    const prevTs = parseIsoMs(prev.updatedAt || prev.createdAt);
+    const nextTs = parseIsoMs(entry.updatedAt || entry.createdAt);
+    map.set(key, nextTs >= prevTs ? { ...prev, ...entry } : { ...entry, ...prev });
+  };
+
+  for (const item of Array.isArray(listA) ? listA : []) ingest(item);
+  for (const item of Array.isArray(listB) ? listB : []) ingest(item);
+
+  return order
+    .map((k) => map.get(k))
+    .sort((a, b) => parseIsoMs(a?.createdAt) - parseIsoMs(b?.createdAt));
+}
+
+function mergeSingleSale(localSale, serverSale) {
+  if (!serverSale) return localSale;
+  if (!localSale) return serverSale;
+
+  const locAnulada = localSale.status === 'anulada';
+  const srvAnulada = serverSale.status === 'anulada';
+  if (locAnulada || srvAnulada) {
+    if (locAnulada && srvAnulada) {
+      const locVoidTs = parseIsoMs(
+        localSale.updatedAt || localSale.cancelledAt || localSale.createdAt,
+      );
+      const srvVoidTs = parseIsoMs(
+        serverSale.updatedAt || serverSale.cancelledAt || serverSale.createdAt,
+      );
+      return locVoidTs >= srvVoidTs
+        ? { ...serverSale, ...localSale, status: 'anulada' }
+        : { ...localSale, ...serverSale, status: 'anulada' };
+    }
+    return locAnulada ? localSale : serverSale;
+  }
+
+  const locTs = parseIsoMs(localSale.updatedAt || localSale.createdAt);
+  const srvTs = parseIsoMs(serverSale.updatedAt || serverSale.createdAt);
+  const primary = locTs >= srvTs ? localSale : serverSale;
+  const secondary = locTs >= srvTs ? serverSale : localSale;
+
+  const locPayments = Array.isArray(localSale.payments) ? localSale.payments : [];
+  const srvPayments = Array.isArray(serverSale.payments) ? serverSale.payments : [];
+  const mergedPayments = mergeNamedRecordsById(srvPayments, locPayments);
+
+  const hasReturns =
+    Array.isArray(localSale.returns) || Array.isArray(serverSale.returns);
+  const mergedReturns = hasReturns
+    ? mergeNamedRecordsById(serverSale.returns || [], localSale.returns || [])
+    : undefined;
+
+  const returnedSale = (secondary.returns?.length || 0) > (primary.returns?.length || 0)
+    ? secondary : primary;
+  const mergedBase = {
+    ...secondary,
+    ...primary,
+    ...(returnedSale !== primary ? { ...returnedSale, updatedAt: primary.updatedAt } : {}),
+    payments: mergedPayments,
+    ...(hasReturns ? { returns: mergedReturns } : {}),
+  };
+
+  const isCreditSale =
+    mergedBase.paymentMethod === 'fiado' ||
+    mergedBase.status === 'fiado_pendiente' ||
+    mergedBase.status === 'fiado_pagado';
+
+  if (!isCreditSale) {
+    return mergedBase;
+  }
+
+  const sumPayList = (arr) =>
+    safeRound2(arr.reduce((acc, p) => acc + nonNegNum(p?.amountUsd, 0), 0));
+  const locUnrecorded = safeRound2(
+    Math.max(0, nonNegNum(localSale.paidUsd, 0) - sumPayList(locPayments)),
+  );
+  const srvUnrecorded = safeRound2(
+    Math.max(0, nonNegNum(serverSale.paidUsd, 0) - sumPayList(srvPayments)),
+  );
+  const baseUnrecorded = Math.max(locUnrecorded, srvUnrecorded);
+
+  const totalUsd = safeRound2(nonNegNum(mergedBase.totalUsd, 0));
+  const sumMerged = sumPayList(mergedPayments);
+  let paidUsd = safeRound2(Math.min(totalUsd, baseUnrecorded + sumMerged));
+  let balanceDueUsd = safeRound2(Math.max(0, totalUsd - paidUsd));
+  let status = 'fiado_pendiente';
+
+  if (balanceDueUsd <= 0.009) {
+    balanceDueUsd = 0;
+    paidUsd = totalUsd;
+    status = 'fiado_pagado';
+  }
+
+  return {
+    ...mergedBase,
+    paidUsd,
+    balanceDueUsd,
+    balanceUsd: balanceDueUsd,
+    status,
+  };
+}
+
+function deduplicateSalesFolios(salesList) {
+  const byFolio = new Map();
+  const usedFolios = new Set();
+
+  for (const sale of salesList) {
+    const rawFolio = String(sale?.folio || '').trim();
+    if (!rawFolio) continue;
+    const normKey = rawFolio.toUpperCase();
+    if (!byFolio.has(normKey)) {
+      byFolio.set(normKey, []);
+    }
+    byFolio.get(normKey).push(sale);
+  }
+
+  for (const [normKey, group] of byFolio.entries()) {
+    if (group.length === 1) {
+      usedFolios.add(normKey);
+    }
+  }
+
+  const renamedById = new Map();
+  for (const [normKey, group] of byFolio.entries()) {
+    if (group.length <= 1) continue;
+
+    const sorted = [...group].sort((a, b) => {
+      const diff = parseIsoMs(a?.createdAt) - parseIsoMs(b?.createdAt);
+      if (diff !== 0) return diff;
+      return String(a?.id || '').localeCompare(String(b?.id || ''));
+    });
+
+    const keepFirst = sorted[0];
+    const baseFolio = String(keepFirst?.folio || '').trim();
+    usedFolios.add(normKey);
+
+    let suffix = 2;
+    for (let i = 1; i < sorted.length; i += 1) {
+      const targetSale = sorted[i];
+      let candidate = `${baseFolio}-${suffix}`;
+      while (usedFolios.has(candidate.toUpperCase())) {
+        suffix += 1;
+        candidate = `${baseFolio}-${suffix}`;
+      }
+      usedFolios.add(candidate.toUpperCase());
+      renamedById.set(targetSale.id, candidate);
+      suffix += 1;
+    }
+  }
+
+  if (renamedById.size === 0) return salesList;
+  return salesList.map((s) =>
+    s && renamedById.has(s.id) ? { ...s, folio: renamedById.get(s.id) } : s,
+  );
+}
+
+export function mergeDatasetsSmart(
+  name,
+  localData,
+  serverData,
+  {
+    deletedIds = [],
+    localMovements = null,
+    serverMovements = null,
+    sentProducts = null,
+    baseRemoteData = null,
+  } = {},
+) {
   if (serverData === undefined || serverData === null) return localData;
 
   if (name === 'settings') {
     const srvObj = serverData && typeof serverData === 'object' ? serverData : {};
     const locObj = localData && typeof localData === 'object' ? localData : {};
-    return normalizeSettings({ ...srvObj, ...locObj });
+    if (baseRemoteData) {
+      const base = normalizeSettings(baseRemoteData);
+      const changes = Object.entries(locObj).filter(
+        ([key, val]) => JSON.stringify(val) !== JSON.stringify(base[key]),
+      );
+      return normalizeSettings({ ...srvObj, ...Object.fromEntries(changes) });
+    }
+    const locTs = parseIsoMs(locObj.updatedAt);
+    const srvTs = parseIsoMs(srvObj.updatedAt);
+
+    let combined;
+    if (locTs > 0 && srvTs > 0 && srvTs > locTs) {
+      combined = { ...locObj, ...srvObj };
+      if (
+        (!Array.isArray(srvObj.pagoMovilAccounts) || srvObj.pagoMovilAccounts.length === 0) &&
+        Array.isArray(locObj.pagoMovilAccounts) &&
+        locObj.pagoMovilAccounts.length > 0
+      ) {
+        combined.pagoMovilAccounts = locObj.pagoMovilAccounts;
+      }
+    } else {
+      combined = { ...srvObj, ...locObj };
+      if (
+        (!Array.isArray(locObj.pagoMovilAccounts) || locObj.pagoMovilAccounts.length === 0) &&
+        Array.isArray(srvObj.pagoMovilAccounts) &&
+        srvObj.pagoMovilAccounts.length > 0
+      ) {
+        combined.pagoMovilAccounts = srvObj.pagoMovilAccounts;
+      }
+    }
+    return normalizeSettings(combined);
   }
 
-  if (Array.isArray(localData) && Array.isArray(serverData)) {
-    const deletedSet = new Set(Array.isArray(deletedIds) ? deletedIds : []);
-    const merged = [];
-    const seenIds = new Set();
+  if (!Array.isArray(localData) && !Array.isArray(serverData)) {
+    return localData;
+  }
 
-    // Conservar elementos locales primero en su orden (manteniendo cambios offline)
-    for (const localItem of localData) {
-      if (!localItem || !localItem.id) {
-        merged.push(localItem);
+  const locList = Array.isArray(localData) ? localData : [];
+  const srvList = Array.isArray(serverData) ? serverData : [];
+  const deletedSet = new Set(Array.isArray(deletedIds) ? deletedIds : []);
+  if (Array.isArray(baseRemoteData)) {
+    const liveIds = new Set(srvList.map((row) => row?.id));
+    for (const row of baseRemoteData) {
+      if (row?.id && !liveIds.has(row.id)) deletedSet.add(row.id);
+    }
+  }
+
+  if (name === 'sales') {
+    const srvById = new Map();
+    for (const s of srvList) {
+      if (s && s.id && !deletedSet.has(s.id)) srvById.set(s.id, s);
+    }
+
+    const seenIds = new Set();
+    const mergedSales = [];
+
+    for (const locSale of locList) {
+      if (!locSale) continue;
+      if (!locSale.id) {
+        mergedSales.push(locSale);
         continue;
       }
-      seenIds.add(localItem.id);
-      merged.push(localItem);
+      if (deletedSet.has(locSale.id) || seenIds.has(locSale.id)) continue;
+      seenIds.add(locSale.id);
+      mergedSales.push(mergeSingleSale(locSale, srvById.get(locSale.id)));
     }
 
-    // Incorporar registros creados en otro dispositivo que no fueron eliminados localmente
-    for (const serverItem of serverData) {
-      if (!serverItem || !serverItem.id) continue;
-      if (seenIds.has(serverItem.id) || deletedSet.has(serverItem.id)) continue;
-      merged.push(serverItem);
+    for (const srvSale of srvList) {
+      if (!srvSale || !srvSale.id) continue;
+      if (deletedSet.has(srvSale.id) || seenIds.has(srvSale.id)) continue;
+      seenIds.add(srvSale.id);
+      mergedSales.push(srvSale);
     }
 
-    return merged;
+    const deduped = deduplicateSalesFolios(mergedSales);
+    return deduped.sort((a, b) => parseIsoMs(b?.createdAt) - parseIsoMs(a?.createdAt));
   }
 
-  return localData;
+  if (name === 'products') {
+    const srvById = new Map();
+    for (const p of srvList) {
+      if (p && p.id && !deletedSet.has(p.id)) srvById.set(p.id, p);
+    }
+    const baseById = Array.isArray(baseRemoteData)
+      ? new Map(baseRemoteData.filter((p) => p && p.id).map((p) => [p.id, p]))
+      : null;
+
+    // Si se perdió la respuesta del guardado y el servidor ya contiene ese stock,
+    // solo sumar los cambios posteriores a la copia enviada.
+    const attempt = sentProducts ? JSON.parse(sentProducts) : null;
+    const sentById = new Map((attempt || []).map((p) => [p.id, p]));
+
+    const hasMovementDiffInputs =
+      Array.isArray(localMovements) && Array.isArray(serverMovements);
+    const serverMovIdSet = hasMovementDiffInputs
+      ? new Set(serverMovements.map((m) => m?.id).filter(Boolean))
+      : null;
+
+    const stripStockFields = (prod) => {
+      const { stockUnidades: _st, stockOperations: _ops, updatedAt: _up, ...rest } = prod || {};
+      return JSON.stringify(rest);
+    };
+
+    const seenIds = new Set();
+    const mergedProducts = [];
+
+    for (const locProd of locList) {
+      if (!locProd) continue;
+      if (!locProd.id) {
+        mergedProducts.push(locProd);
+        continue;
+      }
+      if (deletedSet.has(locProd.id) || seenIds.has(locProd.id)) continue;
+      seenIds.add(locProd.id);
+
+      const srvProd = srvById.get(locProd.id);
+      if (!srvProd) {
+        mergedProducts.push(locProd);
+        continue;
+      }
+
+      const sent = sentById.get(locProd.id);
+      const previous = baseById?.get(locProd.id);
+      const sentOperation = sent?.stockOperations?.at(-1);
+      const acknowledged = sentOperation
+        ? srvProd.stockOperations?.includes(sentOperation)
+        : sent?.updatedAt && sent.updatedAt === srvProd.updatedAt && sent.stockUnidades === srvProd.stockUnidades;
+      const baseProd = acknowledged ? sent : previous;
+      const locTs = parseIsoMs(locProd.updatedAt);
+      const srvTs = parseIsoMs(srvProd.updatedAt);
+
+      let preferLocalMeta;
+      if (baseProd && stripStockFields(locProd) === stripStockFields(baseProd)) {
+        preferLocalMeta = false;
+      } else if (baseProd && stripStockFields(srvProd) === stripStockFields(baseProd)) {
+        preferLocalMeta = true;
+      } else if (locTs !== srvTs) {
+        preferLocalMeta = locTs > srvTs;
+      } else if (baseProd) {
+        preferLocalMeta = stripStockFields(locProd) !== stripStockFields(baseProd);
+      } else {
+        preferLocalMeta = true;
+      }
+
+      const metaMerged = preferLocalMeta
+        ? { ...srvProd, ...locProd }
+        : { ...locProd, ...srvProd };
+
+      const L = num(locProd.stockUnidades, 0);
+      const S = num(srvProd.stockUnidades, 0);
+      let mergedStock;
+
+      if (baseProd) {
+        const B = num(baseProd.stockUnidades, 0);
+        mergedStock = Math.max(0, S + (L - B));
+      } else if (hasMovementDiffInputs) {
+        const unsyncedMovs = localMovements.filter(
+          (m) => m && m.productId === locProd.id && m.id && !serverMovIdSet.has(m.id),
+        );
+        if (unsyncedMovs.length > 0) {
+          const unsyncedDelta = unsyncedMovs.reduce(
+            (sum, m) => sum + num(m.deltaUnits, 0),
+            0,
+          );
+          mergedStock = Math.max(0, S + unsyncedDelta);
+        } else {
+          mergedStock = preferLocalMeta ? L : S;
+        }
+      } else {
+        mergedStock = preferLocalMeta ? L : S;
+      }
+
+      mergedProducts.push({
+        ...metaMerged,
+        ...stockHistory(srvProd, locProd.stockOperations || []),
+        stockUnidades: mergedStock,
+      });
+    }
+
+    for (const srvProd of srvList) {
+      if (!srvProd || !srvProd.id) continue;
+      if (deletedSet.has(srvProd.id) || seenIds.has(srvProd.id)) continue;
+      seenIds.add(srvProd.id);
+      mergedProducts.push(srvProd);
+    }
+
+    return mergedProducts;
+  }
+
+  // customers, expenses, movements, closings (y cualquier coleccion adicional por id)
+  const srvById = new Map();
+  for (const item of srvList) {
+    if (item && item.id && !deletedSet.has(item.id)) srvById.set(item.id, item);
+  }
+
+  const seenIds = new Set();
+  const merged = [];
+
+  for (const locItem of locList) {
+    if (!locItem) continue;
+    if (!locItem.id) {
+      merged.push(locItem);
+      continue;
+    }
+    if (deletedSet.has(locItem.id) || seenIds.has(locItem.id)) continue;
+    seenIds.add(locItem.id);
+
+    const srvItem = srvById.get(locItem.id);
+    if (!srvItem) {
+      merged.push(locItem);
+      continue;
+    }
+
+    const locTs = parseIsoMs(locItem.updatedAt || locItem.createdAt);
+    const srvTs = parseIsoMs(srvItem.updatedAt || srvItem.createdAt);
+    merged.push(srvTs > locTs ? { ...locItem, ...srvItem } : { ...srvItem, ...locItem });
+  }
+
+  for (const srvItem of srvList) {
+    if (!srvItem || !srvItem.id) continue;
+    if (deletedSet.has(srvItem.id) || seenIds.has(srvItem.id)) continue;
+    seenIds.add(srvItem.id);
+    merged.push(srvItem);
+  }
+
+  if (name === 'movements' || name === 'expenses' || name === 'closings') {
+    merged.sort((a, b) => parseIsoMs(b?.createdAt) - parseIsoMs(a?.createdAt));
+  }
+
+  return merged;
+}
+
+function mergePendingDataset(name, localData, serverData, deletedIds = [], extra = {}) {
+  return mergeDatasetsSmart(name, localData, serverData, {
+    deletedIds,
+    ...extra,
+  });
 }
 
 function formatDateTimeShort(iso) {
@@ -411,7 +866,14 @@ function formatDateShort(iso) {
   }
 }
 
-const KNOWN_MOVEMENT_TYPES = new Set(['entrada', 'salida', 'ajuste', 'venta', 'anulacion']);
+const KNOWN_MOVEMENT_TYPES = new Set([
+  'entrada',
+  'salida',
+  'ajuste',
+  'venta',
+  'anulacion',
+  'devolucion',
+]);
 
 const PAYMENT_METHOD_LABELS = {
   efectivo_usd: 'Efectivo USD',
@@ -538,6 +1000,7 @@ export function computeSaleDraft(
       throw new Error('Uno de los productos seleccionados ya no existe en inventario.');
     }
 
+    if (!Number.isSafeInteger(qty)) throw new Error('Usa cantidades enteras.');
     const mode = rawItem?.mode === 'caja' ? 'caja' : 'unidad';
     const unitsPerBox = Math.max(1, getUnitsPerBox(prod));
     const factorUnidades = mode === 'caja' ? unitsPerBox : 1;
@@ -555,15 +1018,35 @@ export function computeSaleDraft(
         : getUnitPriceUsd(prod);
 
     const lineTotalUsd = safeRound2(qty * unitPriceUsd);
-    const unitCostUsd = safeRound2(getUnitCostUsd(prod) * factorUnidades);
-
-    const currentStock = stockCursor.has(prod.id)
-      ? stockCursor.get(prod.id)
-      : num(prod.stockUnidades, 0);
-    const nextStock = Math.max(0, currentStock - unitsDeducted);
-    stockCursor.set(prod.id, nextStock);
-
     const itemName = getProductName(prod);
+    const components = prod.isCombo ? validateCombo(prod, prodMap) : [{ productId: prod.id, qty: 1 }];
+    const cost = getUnitCostUsd(prod) || (prod.isCombo ? comboTotals(components, prodMap).cost : 0);
+    const unitCostUsd = safeRound2(cost * factorUnidades);
+    const breakdown = components.map((part) => {
+      const component = prodMap.get(part.productId);
+      const currentStock = stockCursor.get(part.productId) ?? num(component.stockUnidades, 0);
+      const units = part.qty * unitsDeducted;
+      if (!Number.isSafeInteger(units) || units > currentStock) {
+        throw new Error('Cantidad no disponible para ' + getProductName(component) + '.');
+      }
+      const nextStock = currentStock - units;
+      stockCursor.set(part.productId, nextStock);
+      newMovements.push({
+        id: makeId('mov_'),
+        productId: part.productId,
+        productName: getProductName(component),
+        type: 'venta',
+        deltaUnits: -units,
+        previousStock: currentStock,
+        newStock: nextStock,
+        reason: prod.isCombo ? ' (Combo ' + itemName + ')' : '',
+        userEmail: user?.email || '',
+        userName: user?.name || '',
+        createdAt: nowIso,
+      });
+      return { ...part, unitsDeducted: units };
+    });
+
     lineItems.push({
       productId: prod.id,
       name: itemName,
@@ -580,20 +1063,7 @@ export function computeSaleDraft(
       unitCostUsd,
       subtotalUsd: lineTotalUsd,
       lineTotalUsd,
-    });
-
-    newMovements.push({
-      id: makeId('mov_'),
-      productId: prod.id,
-      productName: itemName,
-      type: 'venta',
-      deltaUnits: nextStock - currentStock,
-      previousStock: currentStock,
-      newStock: nextStock,
-      reason: '',
-      userEmail: user?.email || '',
-      userName: user?.name || '',
-      createdAt: nowIso,
+      ...(prod.isCombo ? { isCombo: true, comboBreakdown: breakdown } : {}),
     });
   }
 
@@ -610,21 +1080,18 @@ export function computeSaleDraft(
     }
   }
   const nextFolioNum = Math.max(maxFolioNum + 1, salesList.length + 1);
+  const saleId = makeId('sale_');
   const folio = `V-${String(nextFolioNum).padStart(4, '0')}`;
 
   for (const m of newMovements) {
-    m.reason = `Venta ${folio}`;
+    m.reason = 'Venta ' + folio + m.reason;
     m.folio = folio;
+    m.saleId = saleId;
   }
 
   const subtotalUsd = safeRound2(
     lineItems.reduce((sum, it) => sum + num(it.lineTotalUsd, 0), 0),
   );
-  const discountUsd = safeRound2(
-    Math.min(subtotalUsd, nonNegNum(payload?.discountUsd, 0)),
-  );
-  const totalUsd = safeRound2(Math.max(0, subtotalUsd - discountUsd));
-
   const usedRateMode =
     payload?.rateMode === 'paralelo' ||
     (payload?.rateMode !== 'bcv' && rateMode === 'paralelo')
@@ -638,7 +1105,14 @@ export function computeSaleDraft(
     payload?.customRate ?? payload?.rate ?? payload?.rateUsed,
     defaultForMode,
   );
-  const totalBs = safeRound2(totalUsd * rateApplied);
+  const grossBs = safeRound2(subtotalUsd * rateApplied);
+  const discountBs = payload.discountBs == null ? null
+    : safeRound2(Math.min(grossBs, nonNegNum(payload.discountBs, 0)));
+  const discountUsd = safeRound2(Math.min(subtotalUsd,
+    discountBs === null ? nonNegNum(payload.discountUsd, 0) : discountBs / rateApplied,
+  ));
+  const totalUsd = safeRound2(Math.max(0, subtotalUsd - discountUsd));
+  const totalBs = discountBs === null ? safeRound2(totalUsd * rateApplied) : safeRound2(grossBs - discountBs);
 
   const paymentMethod = String(payload?.paymentMethod || 'efectivo_usd').trim();
   const isFiado = paymentMethod === 'fiado';
@@ -717,6 +1191,9 @@ export function computeSaleDraft(
         method: initialMethod || 'efectivo_usd',
         ref: paymentRef,
         notes: 'Abono inicial',
+        totalAtPaymentUsd: totalUsd,
+        totalPaidAfterUsd: paidUsd,
+        balanceAfterUsd: balanceDueUsd,
         recordedBy: user?.email || '',
         createdAt: nowIso,
         ...(pagoMovilAccountId ? { accountId: pagoMovilAccountId } : {}),
@@ -740,11 +1217,12 @@ export function computeSaleDraft(
   }
 
   const sale = {
-    id: makeId('sale_'),
+    id: saleId,
     folio,
     items: lineItems,
     subtotalUsd,
     discountUsd,
+    ...(discountBs !== null ? { discountBs } : {}),
     totalUsd,
     rateMode: usedRateMode,
     rateApplied,
@@ -760,6 +1238,7 @@ export function computeSaleDraft(
     paymentRef,
     reference: paymentRef,
     receivedUsd,
+    ...(paymentMethod === 'mixto' && payload.changeCurrency ? { changeCurrency: payload.changeCurrency } : {}),
     changeUsd,
     changeBs,
     paidUsd,
@@ -780,7 +1259,7 @@ export function computeSaleDraft(
 
   const nextProducts = productList.map((p) =>
     stockCursor.has(p.id)
-      ? { ...p, stockUnidades: stockCursor.get(p.id), updatedAt: nowIso }
+      ? { ...p, ...stockHistory(p, [saleId]), stockUnidades: stockCursor.get(p.id), updatedAt: nowIso }
       : p,
   );
 
@@ -796,6 +1275,7 @@ export function applyDebtPaymentDraft(
   sale,
   {
     amountUsd,
+    amountBs,
     method = 'efectivo_usd',
     ref = '',
     notes = '',
@@ -832,8 +1312,8 @@ export function applyDebtPaymentDraft(
     Math.max(0, totalUsd - (baseUnrecordedPaid + sumExistingPayments)),
   );
 
-  const appliedUsd =
-    currentBalance > 0 ? safeRound2(Math.min(enteredUsd, currentBalance)) : enteredUsd;
+  if (currentBalance <= 0) throw new Error('La nota ya está pagada.');
+  const appliedUsd = safeRound2(Math.min(enteredUsd, currentBalance));
 
   const cfg = normalizeSettings(settings);
   const currentRate = posNum(
@@ -868,7 +1348,8 @@ export function applyDebtPaymentDraft(
   const paymentRecord = {
     id: makeId('pay_'),
     amountUsd: appliedUsd,
-    amountBs: safeRound2(appliedUsd * currentRate),
+    amountBs: safeRound2(appliedUsd === enteredUsd ? posNum(amountBs, appliedUsd * currentRate)
+      : appliedUsd * currentRate),
     rateApplied: currentRate,
     method: cleanMethod,
     ref: String(ref || '').trim(),
@@ -892,11 +1373,14 @@ export function applyDebtPaymentDraft(
   let nextBalanceDueUsd = safeRound2(Math.max(0, totalUsd - nextPaidUsd));
   let nextStatus = 'fiado_pendiente';
 
-  if (nextBalanceDueUsd <= 0.01) {
+  if (nextBalanceDueUsd <= 0.009) {
     nextBalanceDueUsd = 0;
     nextStatus = 'fiado_pagado';
   }
 
+  paymentRecord.totalAtPaymentUsd = totalUsd;
+  paymentRecord.totalPaidAfterUsd = nextPaidUsd;
+  paymentRecord.balanceAfterUsd = nextBalanceDueUsd;
   return {
     ...sale,
     payments: nextPayments,
@@ -908,70 +1392,182 @@ export function applyDebtPaymentDraft(
   };
 }
 
+function restoreSaleItems(sale, items, products, { type, reason, user, nowIso }) {
+  const byId = new Map(products.map((p) => [p.id, p]));
+  const stock = new Map();
+  const movements = [];
+  const action = type === 'devolucion' ? 'Devolución' : 'Anulación';
+  for (const item of items) {
+    const units = item.unitsDeducted ?? item.qty * (item.factorUnidades || 1);
+    const parts = item.isCombo ? item.comboBreakdown : [{ productId: item.productId, qty: 1 }];
+    if (!parts?.length) throw new Error('Falta el detalle del combo vendido.');
+    for (const part of parts) {
+      const product = byId.get(part.productId);
+      if (!product || product.isCombo) {
+        throw new Error('No se puede reponer ' + (part.name || item.name) + '. Revisa el inventario.');
+      }
+      const deltaUnits = units * part.qty;
+      if (!Number.isSafeInteger(deltaUnits) || deltaUnits < 1) {
+        throw new Error('La cantidad a reponer no es válida.');
+      }
+      const previousStock = stock.get(product.id) ?? num(product.stockUnidades);
+      const newStock = previousStock + deltaUnits;
+      stock.set(product.id, newStock);
+      movements.push({
+        id: makeId('mov_'),
+        productId: product.id,
+        productName: getProductName(product),
+        type,
+        deltaUnits,
+        previousStock,
+        newStock,
+        reason: action + ' ' + (sale.folio || sale.id) +
+          (item.isCombo ? ' (Combo ' + item.name + ')' : '') + (reason ? ': ' + reason : ''),
+        folio: sale.folio || '',
+        saleId: sale.id,
+        userEmail: user?.email || '',
+        userName: user?.name || '',
+        createdAt: nowIso,
+      });
+    }
+  }
+  const stockOperation = makeId('rev_');
+  const nextProducts = products.map((p) => stock.has(p.id)
+    ? { ...p, ...stockHistory(p, [stockOperation]), stockUnidades: stock.get(p.id), updatedAt: nowIso } : p);
+  return { nextProducts, movements, restoredCount: stock.size };
+}
+
 export function restoreStockFromVoid(
   sale,
   products = [],
   { reason = '', user = null, nowIso = new Date().toISOString() } = {},
 ) {
   if (!sale || sale.status === 'anulada') return null;
-
-  const productList = Array.isArray(products) ? products : [];
-  const prodMap = new Map(productList.map((p) => [p.id, p]));
-  const stockCursor = new Map();
-  const restoreMovements = [];
-
-  for (const item of Array.isArray(sale.items) ? sale.items : []) {
-    const unitsToRestore =
-      nonNegNum(item?.unitsDeducted, 0) ||
-      nonNegNum(item?.qty, 0) * Math.max(1, num(item?.factorUnidades, 1));
-    if (unitsToRestore <= 0) continue;
-
-    const prod = prodMap.get(item.productId);
-    if (!prod) continue;
-
-    const currentStock = stockCursor.has(prod.id)
-      ? stockCursor.get(prod.id)
-      : num(prod.stockUnidades, 0);
-    const nextStock = currentStock + unitsToRestore;
-    stockCursor.set(prod.id, nextStock);
-
-    restoreMovements.push({
-      id: makeId('mov_'),
-      productId: prod.id,
-      productName: getProductName(prod),
-      type: 'anulacion',
-      deltaUnits: unitsToRestore,
-      previousStock: currentStock,
-      newStock: nextStock,
-      reason: `Anulacion ${sale.folio || sale.id}${reason ? `: ${reason}` : ''}`,
-      folio: sale.folio || '',
-      userEmail: user?.email || '',
-      userName: user?.name || '',
-      createdAt: nowIso,
-    });
-  }
-
-  const updatedSale = {
-    ...sale,
-    status: 'anulada',
-    cancelReason: String(reason || '').trim(),
-    cancelledAt: nowIso,
-    cancelledBy: user?.email || '',
-    updatedAt: nowIso,
-  };
-
-  const nextProducts = productList.map((p) =>
-    stockCursor.has(p.id)
-      ? { ...p, stockUnidades: stockCursor.get(p.id), updatedAt: nowIso }
-      : p,
-  );
-
   return {
-    sale: updatedSale,
-    nextProducts,
-    movements: restoreMovements,
-    restoredCount: stockCursor.size,
+    ...restoreSaleItems(sale, sale.items || [], products, { type: 'anulacion', reason, user, nowIso }),
+    sale: {
+      ...sale,
+      status: 'anulada',
+      cancelReason: String(reason || '').trim(),
+      cancelledAt: nowIso,
+      cancelledBy: user?.email || '',
+      updatedAt: nowIso,
+    },
   };
+}
+
+function resizeSaleItem(item, qty) {
+  const unitsDeducted = qty * (item.factorUnidades || (item.mode === 'caja' ? item.unidadesPorCaja : 1));
+  const lineTotalUsd = safeRound2(qty * item.unitPriceUsd);
+  const next = { ...item, qty, unitsDeducted, unitsDelta: unitsDeducted, lineTotalUsd, subtotalUsd: lineTotalUsd };
+  if (item.isCombo) {
+    next.comboBreakdown = item.comboBreakdown.map((part) => ({
+      ...part, unitsDeducted: part.qty * unitsDeducted,
+    }));
+  }
+  return next;
+}
+
+// Cotizar y confirmar comparten exactamente el mismo prorrateo del descuento.
+export function quotePartialReturn(sale, itemIndex, returnQty) {
+  if (!sale || sale.status === 'anulada') throw new Error('La venta no está disponible.');
+  const item = sale.items?.[itemIndex];
+  if (!Number.isSafeInteger(itemIndex) || !item) throw new Error('Selecciona un producto de la venta.');
+  if (!Number.isSafeInteger(returnQty) || returnQty < 1 || returnQty > item.qty) {
+    throw new Error('Indica una cantidad entera entre 1 y ' + item.qty + '.');
+  }
+  const items = sale.items.slice();
+  if (returnQty === item.qty) items.splice(itemIndex, 1);
+  else items[itemIndex] = resizeSaleItem(item, item.qty - returnQty);
+
+  const subtotalUsd = safeRound2(items.reduce((sum, line) => sum + num(line.lineTotalUsd ?? line.subtotalUsd), 0));
+  const proportion = sale.subtotalUsd > 0 ? subtotalUsd / sale.subtotalUsd : 0;
+  const rate = posNum(sale.rateApplied ?? sale.rate ?? sale.rateUsed, DEFAULT_SETTINGS.rateBcv);
+  const discountBs = sale.discountBs == null ? null : safeRound2(sale.discountBs * proportion);
+  const discountUsd = safeRound2(discountBs === null ? num(sale.discountUsd) * proportion : discountBs / rate);
+  const totalUsd = safeRound2(Math.max(0, subtotalUsd - discountUsd));
+  const totalBs = discountBs === null ? safeRound2(totalUsd * rate)
+    : safeRound2(Math.max(0, safeRound2(subtotalUsd * rate) - discountBs));
+  const amountUsd = safeRound2(sale.totalUsd - totalUsd);
+  const amountBs = safeRound2((sale.totalBs ?? sale.totalUsd * rate) - totalBs);
+  const credit = sale.paymentMethod === 'fiado';
+  const previousPaid = credit ? nonNegNum(sale.paidUsd, 0) : sale.totalUsd;
+  const paidUsd = Math.min(totalUsd, previousPaid);
+  const balanceDueUsd = safeRound2(totalUsd - paidUsd);
+  const refundUsd = safeRound2(previousPaid - paidUsd);
+  const refundBs = credit ? safeRound2(refundUsd * rate) : amountBs;
+  const status = !items.length ? 'anulada' : !credit ? 'pagada'
+    : balanceDueUsd > 0.009 ? 'fiado_pendiente' : 'fiado_pagado';
+  return {
+    amountUsd, amountBs, refundUsd, refundBs,
+    next: {
+      items, subtotalUsd, discountUsd, ...(discountBs !== null ? { discountBs } : {}),
+      totalUsd, totalBs, paidUsd, balanceDueUsd, balanceUsd: balanceDueUsd, status,
+    },
+  };
+}
+
+export function applyPartialReturnDraft(
+  sale, products,
+  { itemIndex, returnQty, reason = '', user, nowIso = new Date().toISOString(),
+    refundMethod, accountId, accountLabel } = {},
+) {
+  const { next, ...amounts } = quotePartialReturn(sale, itemIndex, returnQty);
+  const item = sale.items[itemIndex];
+  const method = refundMethod || (['mixto', 'fiado'].includes(sale.paymentMethod)
+    ? 'efectivo_usd' : sale.paymentMethod);
+  const entry = {
+    id: makeId('ret_'), itemIndex, productId: item.productId, name: item.name, mode: item.mode,
+    qty: returnQty, ...amounts, reason: String(reason).trim(), refundMethod: method,
+    ...(method === 'pago_movil' ? {
+      accountId: accountId || sale.pagoMovilAccountId || '',
+      accountLabel: accountLabel || sale.pagoMovilAccountLabel || '',
+    } : {}),
+    createdAt: nowIso, userEmail: user?.email || '', userName: user?.name || '',
+  };
+  const updatedSale = {
+    ...sale, ...next,
+    returns: [...(sale.returns || []), entry],
+    updatedAt: nowIso,
+    ...(next.status === 'anulada' ? {
+      cancelledByReturn: true, cancelledAt: nowIso, cancelledBy: entry.userEmail, cancelReason: entry.reason,
+    } : {}),
+  };
+  return {
+    ...restoreSaleItems(sale, [resizeSaleItem(item, returnQty)], products, {
+      type: 'devolucion', reason: entry.reason, user, nowIso,
+    }),
+    sale: updatedSale, returnRecord: entry,
+  };
+}
+
+export function buildAbonoReceiptTextFromData(sale, payment, settings = DEFAULT_SETTINGS, activeRate) {
+  if (!sale || !payment) return '';
+  const cfg = normalizeSettings(settings);
+  const method = payment.method || payment.paymentMethod || 'efectivo_usd';
+  const account = payment.accountLabel || payment.pagoMovilAccountLabel ||
+    cfg.pagoMovilAccounts.find((a) => a.id === (payment.accountId || payment.pagoMovilAccountId))?.label ||
+    sale.pagoMovilAccountLabel;
+  const label = formatPaymentMethodLabel(method) +
+    (method === 'pago_movil' && account ? ' (' + account + ')' : '');
+  const rate = posNum(payment.rateApplied, posNum(activeRate, sale.rateApplied || cfg.rateBcv));
+  const amount = nonNegNum(payment.amountUsd);
+  const { total, paid, balance } = abonoTotals(sale, payment, amount);
+  const ref = payment.ref || payment.reference || payment.paymentRef;
+  return [
+    cfg.businessName.toUpperCase(),
+    'COMPROBANTE DE ABONO',
+    'Nota: ' + (sale.folio || sale.id),
+    'Cliente: ' + (sale.customerName || 'Cliente'),
+    'Fecha: ' + formatCaracasDateTime(payment.createdAt || sale.updatedAt),
+    'Método: ' + label,
+    ref && 'Referencia: ' + ref,
+    'Abono: ' + formatUsd(amount) + ' / ' + formatBs(payment.amountBs ?? amount * rate),
+    'Total nota: ' + formatUsd(total),
+    'Abonado acumulado: ' + formatUsd(paid),
+    balance > 0.009 ? 'Saldo restante: ' + formatUsd(balance) : 'PAGADO TOTALMENTE',
+    cfg.whatsappFooter,
+  ].filter(Boolean).join('\n');
 }
 
 export function buildReceiptTextFromData(sale, settings = DEFAULT_SETTINGS, activeRate) {
@@ -1007,7 +1603,9 @@ export function buildReceiptTextFromData(sale, settings = DEFAULT_SETTINGS, acti
 
   lines.push(divider);
   lines.push(`Subtotal: ${formatUsd(nonNegNum(sale.subtotalUsd, sale.totalUsd))}`);
-  if (nonNegNum(sale.discountUsd, 0) > 0) {
+  if (sale.discountBs > 0) {
+    lines.push('Descuento: -' + formatBs(sale.discountBs));
+  } else if (nonNegNum(sale.discountUsd, 0) > 0) {
     lines.push(`Descuento: -${formatUsd(nonNegNum(sale.discountUsd, 0))}`);
   }
   lines.push(`Total USD: ${formatUsd(nonNegNum(sale.totalUsd, 0))}`);
@@ -1046,7 +1644,7 @@ export function buildReceiptTextFromData(sale, settings = DEFAULT_SETTINGS, acti
     }
   }
 
-  if (nonNegNum(sale.changeUsd, 0) > 0) {
+  if (sale.changeBs > 0 || nonNegNum(sale.changeUsd, 0) > 0) {
     const chUsd = nonNegNum(sale.changeUsd, 0);
     const chBs = nonNegNum(sale.changeBs, safeRound2(chUsd * rate));
     lines.push(`Vuelto: ${formatUsd(chUsd)} (${formatBs(chBs)})`);
@@ -1144,6 +1742,16 @@ export function buildDebtReminderTextFromData(
   return lines.join('\n');
 }
 
+function withFetchedRates(settings, rates) {
+  const patch = {};
+  if (rates.rateBcv > 0 && rates.rateBcv !== settings.rateBcv) patch.rateBcv = rates.rateBcv;
+  if (rates.rateParalelo > 0 && rates.rateParalelo !== settings.rateParalelo) {
+    patch.rateParalelo = rates.rateParalelo;
+  }
+  if (!Object.keys(patch).length && (settings.rateUpdatedAt || !rates.updatedAt)) return settings;
+  return { ...settings, ...patch, rateUpdatedAt: rates.updatedAt };
+}
+
 function useDatasetSync({
   name,
   value,
@@ -1153,6 +1761,10 @@ function useDatasetSync({
   hydratedRef,
   lastRemoteJsonRef,
   isApplyingRemoteRef,
+  writingRef,
+  datasetCommittersRef,
+  movementsRef,
+  getLocalDatasetValue,
   pendingSyncRef,
   markDirty,
   clearDirty,
@@ -1166,8 +1778,9 @@ function useDatasetSync({
   useEffect(() => {
     if (!hasCloudAccess || !connected || !hydratedRef.current[name]) return undefined;
 
-    if (isApplyingRemoteRef.current[name]) {
-      isApplyingRemoteRef.current[name] = false;
+    const applied = isApplyingRemoteRef.current[name];
+    delete isApplyingRemoteRef.current[name];
+    if (applied === value) {
       return undefined;
     }
 
@@ -1178,32 +1791,69 @@ function useDatasetSync({
       return undefined;
     }
 
+    if (!isDirty) markDirty(name);
     if (!online) {
-      markDirty(name);
       recomputeSyncStatus();
       return undefined;
     }
 
     clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(async () => {
+    const flush = async () => {
+      // Evita que dos escrituras del mismo telefono se adelanten entre si.
+      if (syncingSetRef.current.has(name)) {
+        timerRef.current = setTimeout(flush, 350);
+        return;
+      }
+      const remote = lastRemoteJsonRef.current;
+      const baseJson = remote[name];
+      const baseSnapshot = baseJson ? JSON.parse(baseJson) : null;
       syncingSetRef.current.add(name);
       errorSetRef.current.delete(name);
       recomputeSyncStatus();
 
       try {
-        await saveDataset(ORG_ID, name, value);
-        lastRemoteJsonRef.current[name] = json;
-        clearDirty(name);
-        syncingSetRef.current.delete(name);
+        const remoteNow = await loadDataset(ORG_ID, name);
+        // Un cambio local o realtime mientras esperabamos ya programo otra escritura.
+        if (remote !== lastRemoteJsonRef.current || remote[name] !== baseJson ||
+            getLocalDatasetValue(name) !== value) return;
+        const remoteJson = JSON.stringify(remoteNow);
+        let outgoing = value;
+        if (remoteNow != null && remoteJson !== baseJson && remoteJson !== json) {
+          outgoing = mergeDatasetsSmart(name, value, remoteNow, {
+            deletedIds: pendingSyncRef.current.deleted[name] || [],
+            localMovements: movementsRef.current,
+            sentProducts: name === 'products' ? pendingSyncRef.current.productAttempt : null,
+            baseRemoteData: baseSnapshot,
+          });
+          remote[name] = remoteJson;
+          outgoing = datasetCommittersRef.current[name](outgoing);
+          isApplyingRemoteRef.current[name] = outgoing;
+        }
+        const outgoingJson = JSON.stringify(outgoing);
+        if (outgoingJson !== remoteJson) {
+          if (name === 'products') markDirty(name, null, outgoingJson);
+          writingRef.current[name] = outgoingJson;
+          await saveDataset(ORG_ID, name, outgoing);
+        }
+        if (remote !== lastRemoteJsonRef.current) return;
+        remote[name] = outgoingJson;
+        if (getLocalDatasetValue(name) === outgoing) clearDirty(name);
+        else if (name === 'products') markDirty(name, null, null);
         setLastSyncedAt(new Date().toISOString());
-        recomputeSyncStatus();
       } catch {
-        syncingSetRef.current.delete(name);
-        errorSetRef.current.add(name);
-        markDirty(name);
-        recomputeSyncStatus();
+        if (remote === lastRemoteJsonRef.current) {
+          errorSetRef.current.add(name);
+          markDirty(name);
+        }
+      } finally {
+        if (remote === lastRemoteJsonRef.current) {
+          delete writingRef.current[name];
+          syncingSetRef.current.delete(name);
+          recomputeSyncStatus();
+        }
       }
-    }, 350);
+    };
+    timerRef.current = setTimeout(flush, 350);
 
     return () => clearTimeout(timerRef.current);
   }, [
@@ -1215,6 +1865,10 @@ function useDatasetSync({
     hydratedRef,
     lastRemoteJsonRef,
     isApplyingRemoteRef,
+    writingRef,
+    datasetCommittersRef,
+    movementsRef,
+    getLocalDatasetValue,
     pendingSyncRef,
     markDirty,
     clearDirty,
@@ -1250,6 +1904,10 @@ export function StoreProvider({ children }) {
     const stored = readLocal(LS_KEYS.movements, []);
     return Array.isArray(stored) ? stored : [];
   });
+  const [closings, setClosingsState] = useState(() => {
+    const stored = readLocal(LS_KEYS.closings, []);
+    return Array.isArray(stored) ? stored : [];
+  });
   const [settings, setSettingsState] = useState(() => {
     const stored = readLocal(LS_KEYS.settings, null);
     return normalizeSettings(stored);
@@ -1266,6 +1924,7 @@ export function StoreProvider({ children }) {
   const customersRef = useRef(customers);
   const expensesRef = useRef(expenses);
   const movementsRef = useRef(movements);
+  const closingsRef = useRef(closings);
   const settingsRef = useRef(settings);
   const pendingSyncRef = useRef(pendingSync);
 
@@ -1274,6 +1933,7 @@ export function StoreProvider({ children }) {
   customersRef.current = customers;
   expensesRef.current = expenses;
   movementsRef.current = movements;
+  closingsRef.current = closings;
   settingsRef.current = settings;
   pendingSyncRef.current = pendingSync;
 
@@ -1312,7 +1972,8 @@ export function StoreProvider({ children }) {
   const syncingSetRef = useRef(new Set());
   const errorSetRef = useRef(new Set());
   const hydratingPromiseRef = useRef(null);
-  const latestFetchedBcvRef = useRef(null);
+  const latestFetchedRatesRef = useRef({ rateBcv: 0, rateParalelo: 0, updatedAt: '' });
+  const writingRef = useRef({});
   const lastSmartRefreshAtRef = useRef(0);
 
   const isDemo = Boolean(!pbAuth && demoSession);
@@ -1387,7 +2048,7 @@ export function StoreProvider({ children }) {
   }, []);
 
   const markDirty = useCallback(
-    (datasetName, deletedId = null) => {
+    (datasetName, deletedId = null, productAttempt) => {
       if (!pbAuth) return;
       updatePendingState((prev) => {
         const nextDirty = { ...prev.dirty, [datasetName]: true };
@@ -1400,7 +2061,13 @@ export function StoreProvider({ children }) {
             nextDeleted[datasetName] = [...currentDeleted, deletedId];
           }
         }
-        return { dirty: nextDirty, deleted: nextDeleted };
+        const pending = { ...prev, dirty: nextDirty, deleted: nextDeleted };
+        if (datasetName === 'products') {
+          // Un fallo puede dejar el Kárdex guardado y el inventario pendiente, o al revés.
+          pending.productBase = lastRemoteJsonRef.current.products ?? prev.productBase;
+          if (productAttempt !== undefined) pending.productAttempt = productAttempt;
+        }
+        return pending;
       });
     },
     [pbAuth, updatePendingState],
@@ -1414,7 +2081,7 @@ export function StoreProvider({ children }) {
         const nextDeleted = { ...prev.deleted };
         delete nextDirty[datasetName];
         delete nextDeleted[datasetName];
-        return { dirty: nextDirty, deleted: nextDeleted };
+        return { ...prev, dirty: nextDirty, deleted: nextDeleted };
       });
     },
     [updatePendingState],
@@ -1453,6 +2120,11 @@ export function StoreProvider({ children }) {
     [makeArrayCommitter],
   );
 
+  const commitClosings = useMemo(
+    () => makeArrayCommitter(LS_KEYS.closings, closingsRef, setClosingsState),
+    [makeArrayCommitter],
+  );
+
   const commitSettings = useCallback((nextOrUpdater) => {
     const nextRaw =
       typeof nextOrUpdater === 'function' ? nextOrUpdater(settingsRef.current) : nextOrUpdater;
@@ -1476,6 +2148,7 @@ export function StoreProvider({ children }) {
     customers: commitCustomers,
     expenses: commitExpenses,
     movements: commitMovements,
+    closings: commitClosings,
     settings: commitSettings,
   };
 
@@ -1491,6 +2164,8 @@ export function StoreProvider({ children }) {
         return expensesRef.current;
       case 'movements':
         return movementsRef.current;
+      case 'closings':
+        return closingsRef.current;
       case 'settings':
         return settingsRef.current;
       default:
@@ -1633,6 +2308,7 @@ export function StoreProvider({ children }) {
   const resetCloudRefs = useCallback(() => {
     hydratedRef.current = {};
     lastRemoteJsonRef.current = {};
+    writingRef.current = {};
     isApplyingRemoteRef.current = {};
     syncingSetRef.current.clear();
     errorSetRef.current.clear();
@@ -1663,65 +2339,45 @@ export function StoreProvider({ children }) {
           return false;
         }
 
+        const remote = lastRemoteJsonRef.current;
+        // Leer los movimientos antes de conciliar el stock pendiente de otra sesion.
+        const serverMovements = await loadDataset(ORG_ID, 'movements');
         for (const name of DATASETS) {
           try {
-            const serverVal = await loadDataset(ORG_ID, name);
-            const isDirty = Boolean(pendingSyncRef.current?.dirty?.[name]);
-            const deletedIds = pendingSyncRef.current?.deleted?.[name] || [];
-            const commit = datasetCommittersRef.current[name];
+            const beforeRead = remote[name];
+            const serverVal = name === 'movements' ? serverMovements : await loadDataset(ORG_ID, name);
+            if (remote !== lastRemoteJsonRef.current) return false;
+            if (beforeRead !== remote[name] || syncingSetRef.current.has(name)) continue;
 
+            const isDirty = Boolean(pendingSyncRef.current.dirty[name]);
+            const localVal = getLocalDatasetValue(name);
+            const commit = datasetCommittersRef.current[name];
+            let nextVal = serverVal;
             if (isDirty) {
-              const localVal = getLocalDatasetValue(name);
-              const merged = mergePendingDataset(name, localVal, serverVal, deletedIds);
-              await saveDataset(ORG_ID, name, merged);
-              const mergedJson = JSON.stringify(merged);
-              lastRemoteJsonRef.current[name] = mergedJson;
-              isApplyingRemoteRef.current[name] = true;
-              commit(merged);
-              clearDirty(name);
-            } else if (serverVal !== undefined && serverVal !== null) {
-              let nextVal = serverVal;
-              if (name === 'settings') {
-                nextVal = normalizeSettings(serverVal);
-                const freshBcv = latestFetchedBcvRef.current;
-                if (
-                  freshBcv &&
-                  freshBcv.rate > 0 &&
-                  freshBcv.rate !== num(nextVal.rateBcv, 0)
-                ) {
-                  nextVal = normalizeSettings({
-                    ...nextVal,
-                    rateBcv: freshBcv.rate,
-                    rateUpdatedAt: freshBcv.updatedAt,
-                  });
-                  await saveDataset(ORG_ID, 'settings', nextVal);
-                }
-              }
-              const nextJson = JSON.stringify(nextVal);
-              lastRemoteJsonRef.current[name] = nextJson;
-              isApplyingRemoteRef.current[name] = true;
-              commit(nextVal);
-            } else {
-              // No existe en PocketBase todavia -> inicializar
-              let seedVal;
-              if (name === 'products') {
-                seedVal = cloneInitialCatalog();
-              } else if (name === 'settings') {
-                const freshBcv = latestFetchedBcvRef.current;
-                seedVal = normalizeSettings(
-                  freshBcv && freshBcv.rate > 0
-                    ? { rateBcv: freshBcv.rate, rateUpdatedAt: freshBcv.updatedAt }
-                    : {},
-                );
-              } else {
-                seedVal = [];
-              }
-              await saveDataset(ORG_ID, name, seedVal);
-              lastRemoteJsonRef.current[name] = JSON.stringify(seedVal);
-              isApplyingRemoteRef.current[name] = true;
-              commit(seedVal);
+              const deletedIds = pendingSyncRef.current.deleted[name] || [];
+              const base = beforeRead ?? (name === 'products' ? pendingSyncRef.current.productBase : null);
+              nextVal = mergePendingDataset(name, localVal, serverVal, deletedIds, {
+                sentProducts: name === 'products' ? pendingSyncRef.current.productAttempt : null,
+                localMovements: movementsRef.current,
+                serverMovements,
+                baseRemoteData: base ? JSON.parse(base) : null,
+              });
+            } else if (serverVal == null) {
+              nextVal = name === 'products' ? cloneInitialCatalog() : name === 'settings' ? {} : [];
+            }
+            if (name === 'settings') {
+              nextVal = withFetchedRates(normalizeSettings(nextVal), latestFetchedRatesRef.current);
             }
 
+            // La escritura reactiva relee PocketBase antes de enviar cambios pendientes o tasas.
+            remote[name] = JSON.stringify(serverVal);
+            if (isDirty || serverVal == null ||
+                (name === 'settings' && JSON.stringify(normalizeSettings(serverVal)) !== JSON.stringify(nextVal))) {
+              markDirty(name);
+              commit(nextVal);
+            } else {
+              isApplyingRemoteRef.current[name] = commit(nextVal);
+            }
             hydratedRef.current[name] = true;
             errorSetRef.current.delete(name);
           } catch {
@@ -1733,7 +2389,7 @@ export function StoreProvider({ children }) {
         if (!anyError) {
           setConnected(true);
           setLastSyncedAt(new Date().toISOString());
-          setSyncStatus('synced');
+          recomputeSyncStatus();
           return true;
         }
         setConnected(true);
@@ -1750,7 +2406,7 @@ export function StoreProvider({ children }) {
 
     hydratingPromiseRef.current = run;
     return run;
-  }, [hasCloudAccess, online, getLocalDatasetValue, clearDirty]);
+  }, [hasCloudAccess, online, getLocalDatasetValue, markDirty, recomputeSyncStatus]);
 
   useEffect(() => {
     if (!pbAuth || !roleResolved || !hasCloudAccess) {
@@ -1776,31 +2432,28 @@ export function StoreProvider({ children }) {
           const commit = datasetCommittersRef.current[name];
           if (!commit) return;
 
-          const incomingNormalized =
-            name === 'settings' ? normalizeSettings(data) : data;
-
-          const incomingJson = JSON.stringify(incomingNormalized);
-          if (incomingJson === lastRemoteJsonRef.current[name]) {
-            return;
-          }
-
-          if (pendingSyncRef.current?.dirty?.[name]) {
+          const incomingJson = JSON.stringify(data);
+          const previous = lastRemoteJsonRef.current[name];
+          if (data == null || incomingJson === previous || incomingJson === writingRef.current[name]) return;
+          const incoming = name === 'settings' ? normalizeSettings(data) : data;
+          lastRemoteJsonRef.current[name] = incomingJson;
+          if (pendingSyncRef.current.dirty[name]) {
             const localVal = getLocalDatasetValue(name);
-            const deletedIds = pendingSyncRef.current?.deleted?.[name] || [];
-            const merged = mergePendingDataset(
-              name,
-              localVal,
-              incomingNormalized,
-              deletedIds,
-            );
-            isApplyingRemoteRef.current[name] = true;
+            const deletedIds = pendingSyncRef.current.deleted[name] || [];
+            const serverMovements = lastRemoteJsonRef.current.movements;
+            const merged = mergePendingDataset(name, localVal, incoming, deletedIds, {
+              localMovements: movementsRef.current,
+              serverMovements: serverMovements ? JSON.parse(serverMovements) : null,
+              sentProducts: name === 'products' ? pendingSyncRef.current.productAttempt : null,
+              baseRemoteData: previous ? JSON.parse(previous) : null,
+            });
+            if (name === 'products') markDirty(name, null, null);
+            // Sigue pendiente. El efecto debe enviar la fusion, sin volver a aplicar el delta.
             commit(merged);
             return;
           }
 
-          lastRemoteJsonRef.current[name] = incomingJson;
-          isApplyingRemoteRef.current[name] = true;
-          commit(incomingNormalized);
+          isApplyingRemoteRef.current[name] = commit(incoming);
           setLastSyncedAt(new Date().toISOString());
         });
       } catch {
@@ -1830,11 +2483,12 @@ export function StoreProvider({ children }) {
     hasCloudAccess,
     online,
     hydrateFromCloud,
+    markDirty,
     getLocalDatasetValue,
     resetCloudRefs,
   ]);
 
-  // Sincronizacion reactiva de los 6 datasets hacia PocketBase
+  // Sincronizacion reactiva de los datasets hacia PocketBase
   const syncCommon = {
     hasCloudAccess,
     connected,
@@ -1842,6 +2496,10 @@ export function StoreProvider({ children }) {
     hydratedRef,
     lastRemoteJsonRef,
     isApplyingRemoteRef,
+    writingRef,
+    datasetCommittersRef,
+    movementsRef,
+    getLocalDatasetValue,
     pendingSyncRef,
     markDirty,
     clearDirty,
@@ -1856,39 +2514,39 @@ export function StoreProvider({ children }) {
   useDatasetSync({ name: 'customers', value: customers, ...syncCommon });
   useDatasetSync({ name: 'expenses', value: expenses, ...syncCommon });
   useDatasetSync({ name: 'movements', value: movements, ...syncCommon });
+  useDatasetSync({ name: 'closings', value: closings, ...syncCommon });
   useDatasetSync({ name: 'settings', value: settings, ...syncCommon });
 
   // ---- Actualizacion automatica de tasa BCV/Paralelo y refresco inteligente ----
+  const refreshBcvRate = useCallback(async () => {
+    const [bcv, paralelo] = await Promise.allSettled([fetchBcvRate(), fetchParaleloRef()]);
+    const freshRate = (res) =>
+      res.status === 'fulfilled' && !res.value?.fromCache ? extractRateValue(res.value) : 0;
+    const rateBcv = freshRate(bcv);
+    const rateParalelo = freshRate(paralelo);
+    if (rateBcv || rateParalelo) {
+      const rates = {
+        rateBcv,
+        rateParalelo,
+        updatedAt: extractRateDate(rateBcv ? bcv.value : paralelo.value),
+      };
+      latestFetchedRatesRef.current = rates;
+      const next = withFetchedRates(settingsRef.current, rates);
+      if (next !== settingsRef.current) commitSettings(next);
+    }
+    const current = settingsRef.current;
+    return {
+      rateBcv: current.rateBcv,
+      rateParalelo: current.rateParalelo,
+      rateUpdatedAt: current.rateUpdatedAt,
+    };
+  }, [commitSettings]);
+
   const syncRatesInBackground = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
-    const [bcvRes, parRes] = await Promise.allSettled([
-      fetchBcvRate(),
-      fetchParaleloRef(),
-    ]);
-
-    const patch = {};
-    if (bcvRes.status === 'fulfilled') {
-      const rate = extractRateValue(bcvRes.value);
-      if (rate > 0) {
-        const updatedAt = extractRateDate(bcvRes.value);
-        latestFetchedBcvRef.current = { rate, updatedAt };
-        if (rate !== num(settingsRef.current.rateBcv, 0) || !settingsRef.current.rateUpdatedAt) {
-          patch.rateBcv = rate;
-          patch.rateUpdatedAt = updatedAt;
-        }
-      }
-    }
-    if (parRes.status === 'fulfilled' && parRes.value) {
-      const parRate = extractRateValue(parRes.value);
-      if (parRate > 0 && parRate !== num(settingsRef.current.rateParalelo, 0)) {
-        patch.rateParalelo = safeRound2(parRate);
-      }
-    }
-    if (Object.keys(patch).length > 0) {
-      commitSettings((prev) => ({ ...prev, ...patch }));
-    }
+    await refreshBcvRate();
     return true;
-  }, [commitSettings]);
+  }, [refreshBcvRate]);
 
   useEffect(() => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -2063,7 +2721,11 @@ export function StoreProvider({ children }) {
   const addProduct = useCallback(
     (prodData) => {
       const nowIso = new Date().toISOString();
-      const stock = nonNegNum(prodData?.stockUnidades, 0);
+      if (!isDemo && pbAuth) {
+        assertCanPerform(role, ACTIONS.INVENTORY_CREATE);
+        if (prodData?.isCombo) assertCanPerform(role, ACTIONS.INVENTORY_EDIT_PRICE);
+      }
+      const stock = prodData?.isCombo ? 0 : nonNegNum(prodData?.stockUnidades, 0);
       const unitsPerBox = Math.max(1, Math.floor(num(prodData?.unidadesPorCaja, 1)));
       const cleanName = String(prodData?.name || prodData?.nombre || 'Producto sin nombre').trim();
       const cleanCategory = String(
@@ -2089,6 +2751,9 @@ export function StoreProvider({ children }) {
         updatedAt: nowIso,
       };
 
+      if (newProduct.isCombo) {
+        newProduct.comboItems = validateCombo(newProduct, new Map(productsRef.current.map((p) => [p.id, p])));
+      }
       commitProducts((prev) => [newProduct, ...prev]);
 
       if (stock > 0) {
@@ -2106,18 +2771,24 @@ export function StoreProvider({ children }) {
           createdAt: nowIso,
         };
         commitMovements((prev) => [entryMovement, ...prev]);
-        if (pbAuth && (!online || !connected)) markDirty('movements');
+        if (pbAuth) markDirty('movements');
       }
 
-      if (pbAuth && (!online || !connected)) markDirty('products');
+      if (pbAuth) markDirty('products');
       return newProduct;
     },
-    [commitProducts, commitMovements, user, pbAuth, online, connected, markDirty],
+    [commitProducts, commitMovements, user, pbAuth, markDirty, isDemo, role],
   );
 
   const updateProduct = useCallback(
     (id, patch) => {
       if (!id || !patch || typeof patch !== 'object') return null;
+      if (!isDemo && pbAuth) {
+        const restricted = ['precioUnidadUsd', 'precioCajaUsd', 'costoCajaUsd', 'costoUnidadUsd', 'isCombo', 'comboItems'];
+        if (restricted.some((key) => Object.hasOwn(patch, key))) {
+          assertCanPerform(role, ACTIONS.INVENTORY_EDIT_PRICE);
+        }
+      }
       const existing = productsRef.current.find((p) => p.id === id);
       if (!existing) return null;
 
@@ -2154,6 +2825,19 @@ export function StoreProvider({ children }) {
         updatedAt: nowIso,
       };
 
+      if (updated.isCombo) {
+        ensureNotComponent(id, productsRef.current);
+        if (!existing.isCombo && prevStock > 0) {
+          throw new Error('Ajusta las existencias a cero antes de convertir este producto en combo.');
+        }
+        updated.comboItems = validateCombo(updated, new Map(productsRef.current.map((p) => [p.id, p])));
+        updated.stockUnidades = 0;
+      } else if (existing.isCombo) {
+        updated.comboItems = [];
+      }
+      if (updated.stockUnidades !== prevStock) {
+        Object.assign(updated, stockHistory(existing, [makeId('rev_')]));
+      }
       commitProducts((prev) => prev.map((p) => (p.id === id ? updated : p)));
 
       if (cleanPatch.stockUnidades !== undefined && nextStock !== prevStock) {
@@ -2172,13 +2856,13 @@ export function StoreProvider({ children }) {
           createdAt: nowIso,
         };
         commitMovements((prev) => [mov, ...prev]);
-        if (pbAuth && (!online || !connected)) markDirty('movements');
+        if (pbAuth) markDirty('movements');
       }
 
-      if (pbAuth && (!online || !connected)) markDirty('products');
+      if (pbAuth) markDirty('products');
       return updated;
     },
-    [commitProducts, commitMovements, user, pbAuth, online, connected, markDirty],
+    [commitProducts, commitMovements, user, pbAuth, markDirty, isDemo, role],
   );
 
   const deleteProduct = useCallback(
@@ -2190,12 +2874,13 @@ export function StoreProvider({ children }) {
       const existing = productsRef.current.find((p) => p.id === id);
       if (!existing) return false;
 
+      ensureNotComponent(id, productsRef.current);
       // Elimina del catalogo activo; el historial de ventas conserva su snapshot propio
       commitProducts((prev) => prev.filter((p) => p.id !== id));
-      if (pbAuth && (!online || !connected)) markDirty('products', id);
+      if (pbAuth) markDirty('products', id);
       return true;
     },
-    [isDemo, pbAuth, role, commitProducts, online, connected, markDirty],
+    [isDemo, pbAuth, role, commitProducts, markDirty],
   );
 
   const adjustStock = useCallback(
@@ -2203,6 +2888,7 @@ export function StoreProvider({ children }) {
       const prod = productsRef.current.find((p) => p.id === productId);
       if (!prod) return null;
 
+      if (prod.isCombo) throw new Error('Ajusta las existencias de los componentes del combo.');
       const delta = num(deltaUnits, 0);
       if (delta === 0) return prod;
 
@@ -2231,6 +2917,7 @@ export function StoreProvider({ children }) {
 
       const updated = {
         ...prod,
+        ...stockHistory(prod, [makeId('rev_')]),
         stockUnidades: nextStock,
         updatedAt: nowIso,
       };
@@ -2252,25 +2939,27 @@ export function StoreProvider({ children }) {
       };
       commitMovements((prev) => [mov, ...prev]);
 
-      if (pbAuth && (!online || !connected)) {
+      if (pbAuth) {
         markDirty('products');
         markDirty('movements');
       }
       return updated;
     },
-    [commitProducts, commitMovements, user, pbAuth, online, connected, markDirty],
+    [commitProducts, commitMovements, user, pbAuth, markDirty],
   );
 
   const resetCatalogToSeed = useCallback(() => {
+    if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.SETTINGS_MANAGE);
     const seeded = cloneInitialCatalog();
     commitProducts(seeded);
-    if (pbAuth && (!online || !connected)) markDirty('products');
+    if (pbAuth) markDirty('products');
     return seeded;
-  }, [commitProducts, pbAuth, online, connected, markDirty]);
+  }, [commitProducts, pbAuth, markDirty, isDemo, role]);
 
   // ---- Clientes ----
   const addCustomer = useCallback(
     ({ name, phone = '', cedula = '', address = '', notes = '' } = {}) => {
+      if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.CUSTOMER_MANAGE);
       const cleanName = String(name || '').trim();
       const cleanPhone = String(phone || '').trim();
       if (!cleanName) return null;
@@ -2297,15 +2986,16 @@ export function StoreProvider({ children }) {
       };
 
       commitCustomers((prev) => [created, ...prev]);
-      if (pbAuth && (!online || !connected)) markDirty('customers');
+      if (pbAuth) markDirty('customers');
       return created;
     },
-    [commitCustomers, pbAuth, online, connected, markDirty],
+    [commitCustomers, pbAuth, markDirty, isDemo, role],
   );
 
   const updateCustomer = useCallback(
     (id, patch) => {
       if (!id || !patch || typeof patch !== 'object') return null;
+      if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.CUSTOMER_MANAGE);
       const existing = customersRef.current.find((c) => c.id === id);
       if (!existing) return null;
 
@@ -2316,11 +3006,23 @@ export function StoreProvider({ children }) {
         updatedAt: new Date().toISOString(),
       };
       commitCustomers((prev) => prev.map((c) => (c.id === id ? updated : c)));
-      if (pbAuth && (!online || !connected)) markDirty('customers');
+      if (pbAuth) markDirty('customers');
       return updated;
     },
-    [commitCustomers, pbAuth, online, connected, markDirty],
+    [commitCustomers, pbAuth, markDirty, isDemo, role],
   );
+
+  const deleteCustomer = useCallback((id) => {
+    if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.INVENTORY_DELETE);
+    if (!id || !customersRef.current.some((c) => c.id === id)) return false;
+    const hasDebt = salesRef.current.some((sale) =>
+      sale.customerId === id && sale.status !== 'anulada' &&
+      num(sale.balanceDueUsd ?? sale.balanceUsd) > 0.009);
+    if (hasDebt) throw new Error('No puedes eliminar un cliente con deuda pendiente.');
+    commitCustomers((prev) => prev.filter((c) => c.id !== id));
+    markDirty('customers', id);
+    return true;
+  }, [commitCustomers, markDirty, isDemo, pbAuth, role]);
 
   // ---- Ventas / POS ----
   const findDuplicateProof = useCallback(
@@ -2409,6 +3111,7 @@ export function StoreProvider({ children }) {
 
   const createSale = useCallback(
     (payload) => {
+      if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.SALE_CREATE);
       const draft = computeSaleDraft(payload, {
         products: productsRef.current,
         sales: salesRef.current,
@@ -2443,7 +3146,7 @@ export function StoreProvider({ children }) {
       commitMovements((prev) => [...draft.movements, ...prev]);
       commitSales((prev) => [finalSale, ...prev]);
 
-      if (pbAuth && (!online || !connected)) {
+      if (pbAuth) {
         markDirty('products');
         markDirty('movements');
         markDirty('sales');
@@ -2454,98 +3157,61 @@ export function StoreProvider({ children }) {
     [
       rateMode,
       user,
+      isDemo,
+      role,
       addCustomer,
       commitProducts,
       commitMovements,
       commitSales,
       pbAuth,
-      online,
-      connected,
       markDirty,
     ],
   );
 
+  const applySaleReversal = useCallback((saleId, options, buildDraft) => {
+    if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.SALE_VOID);
+    const sale = salesRef.current.find((s) => s.id === saleId);
+    if (options.expectedUpdatedAt && sale?.updatedAt !== options.expectedUpdatedAt) {
+      throw new Error('La venta cambió. Vuelve a abrirla y revisa los importes.');
+    }
+    const result = buildDraft(sale, productsRef.current, { ...options, user });
+    if (!result) return null;
+    if (result.restoredCount) {
+      commitProducts(result.nextProducts);
+      commitMovements((prev) => [...result.movements, ...prev]);
+      markDirty('products');
+      markDirty('movements');
+    }
+    commitSales((prev) => prev.map((s) => s.id === saleId ? result.sale : s));
+    markDirty('sales');
+    return result.sale;
+  }, [isDemo, pbAuth, role, user, commitProducts, commitMovements, commitSales, markDirty]);
+
   const cancelSale = useCallback(
-    (saleId, reason = '') => {
-      if (!isDemo && pbAuth) {
-        assertCanPerform(role, ACTIONS.SALE_VOID);
-      }
-      if (!saleId) return null;
-      const sale = salesRef.current.find((s) => s.id === saleId);
-      const result = restoreStockFromVoid(sale, productsRef.current, { reason, user });
-      if (!result) return null;
+    (saleId, reason = '') => applySaleReversal(saleId, { reason }, restoreStockFromVoid),
+    [applySaleReversal],
+  );
 
-      if (result.restoredCount > 0) {
-        commitProducts(result.nextProducts);
-      }
-      if (result.movements.length > 0) {
-        commitMovements((prev) => [...result.movements, ...prev]);
-      }
-      commitSales((prev) => prev.map((s) => (s.id === saleId ? result.sale : s)));
-
-      if (pbAuth && (!online || !connected)) {
-        if (result.restoredCount > 0) markDirty('products');
-        if (result.movements.length > 0) markDirty('movements');
-        markDirty('sales');
-      }
-
-      return result.sale;
-    },
-    [
-      isDemo,
-      pbAuth,
-      role,
-      user,
-      commitProducts,
-      commitMovements,
-      commitSales,
-      online,
-      connected,
-      markDirty,
-    ],
+  const returnSaleItem = useCallback(
+    (saleId, options) => applySaleReversal(saleId, options, applyPartialReturnDraft),
+    [applySaleReversal],
   );
 
   const registerDebtPayment = useCallback(
-    (
-      saleId,
-      {
-        amountUsd,
-        method = 'efectivo_usd',
-        ref = '',
-        notes = '',
-        accountId = '',
-        accountLabel = '',
-        proofHash = '',
-        paymentProofHash = '',
-        proofMeta = null,
-        paymentProofMeta = null,
-      } = {},
-    ) => {
+    (saleId, payment = {}) => {
+      if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.DEBT_PAYMENT);
       if (!saleId) return null;
       const sale = salesRef.current.find((s) => s.id === saleId);
-      const updatedSale = applyDebtPaymentDraft(
-        sale,
-        {
-          amountUsd,
-          method,
-          ref,
-          notes,
-          accountId,
-          accountLabel,
-          proofHash,
-          paymentProofHash,
-          proofMeta,
-          paymentProofMeta,
-        },
-        { settings: settingsRef.current, rateMode, user },
-      );
+      const updatedSale = applyDebtPaymentDraft(sale, payment, {
+        settings: settingsRef.current, rateMode, user,
+      });
       if (!updatedSale) return null;
 
       commitSales((prev) => prev.map((s) => (s.id === saleId ? updatedSale : s)));
-      if (pbAuth && (!online || !connected)) markDirty('sales');
+      if (pbAuth) markDirty('sales');
       return updatedSale;
     },
-    [rateMode, user, commitSales, pbAuth, online, connected, markDirty],
+    [rateMode, user, commitSales, pbAuth, markDirty, isDemo, role],
   );
 
   // ---- Gastos ----
@@ -2600,10 +3266,10 @@ export function StoreProvider({ children }) {
       };
 
       commitExpenses((prev) => [expense, ...prev]);
-      if (pbAuth && (!online || !connected)) markDirty('expenses');
+      if (pbAuth) markDirty('expenses');
       return expense;
     },
-    [activeRate, user, commitExpenses, pbAuth, online, connected, markDirty],
+    [activeRate, user, commitExpenses, pbAuth, markDirty],
   );
 
   const deleteExpense = useCallback(
@@ -2615,68 +3281,52 @@ export function StoreProvider({ children }) {
       const exists = expensesRef.current.some((e) => e.id === id);
       if (!exists) return false;
       commitExpenses((prev) => prev.filter((e) => e.id !== id));
-      if (pbAuth && (!online || !connected)) markDirty('expenses', id);
+      if (pbAuth) markDirty('expenses', id);
       return true;
     },
-    [isDemo, pbAuth, role, commitExpenses, online, connected, markDirty],
+    [isDemo, pbAuth, role, commitExpenses, markDirty],
   );
+
+  const createCashClosing = useCallback((payload) => {
+    if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.CASH_CLOSE);
+    const closing = {
+      id: makeId('cls_'),
+      ...buildCashClosing(payload, {
+        sales: salesRef.current, expenses: expensesRef.current, settings: settingsRef.current,
+        activeRate, user,
+      }),
+    };
+    commitClosings((prev) => [closing, ...prev]);
+    markDirty('closings');
+    return closing;
+  }, [activeRate, commitClosings, isDemo, pbAuth, role, user, markDirty]);
+
+  const deleteCashClosing = useCallback((id) => {
+    if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.SETTINGS_MANAGE);
+    if (!closingsRef.current.some((entry) => entry.id === id)) return false;
+    commitClosings((prev) => prev.filter((entry) => entry.id !== id));
+    markDirty('closings', id);
+    return true;
+  }, [commitClosings, isDemo, pbAuth, role, markDirty]);
 
   // ---- Configuracion, Tasas y Backup ----
   const updateSettings = useCallback(
     (patch) => {
+      if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.SETTINGS_MANAGE);
       if (!patch || typeof patch !== 'object') return settingsRef.current;
       const updated = commitSettings((prev) => ({
         ...prev,
         ...patch,
+        updatedAt: new Date().toISOString(),
       }));
       if (patch.defaultRateMode === 'bcv' || patch.defaultRateMode === 'paralelo') {
         setRateModeState(patch.defaultRateMode);
       }
-      if (pbAuth && (!online || !connected)) markDirty('settings');
+      if (pbAuth) markDirty('settings');
       return updated;
     },
-    [commitSettings, pbAuth, online, connected, markDirty],
+    [commitSettings, pbAuth, markDirty, isDemo, role],
   );
-
-  const refreshBcvRate = useCallback(async () => {
-    const [bcvRes, parRes] = await Promise.allSettled([
-      fetchBcvRate(),
-      fetchParaleloRef(),
-    ]);
-
-    const nextBcv =
-      bcvRes.status === 'fulfilled' ? extractRateValue(bcvRes.value) : 0;
-    const nextPar =
-      parRes.status === 'fulfilled' ? extractRateValue(parRes.value) : 0;
-    const updatedAt =
-      bcvRes.status === 'fulfilled' && nextBcv > 0
-        ? extractRateDate(bcvRes.value)
-        : new Date().toISOString();
-
-    if (nextBcv > 0) {
-      latestFetchedBcvRef.current = { rate: nextBcv, updatedAt };
-    }
-
-    const patch = {};
-    if (nextBcv > 0) patch.rateBcv = nextBcv;
-    if (nextPar > 0) patch.rateParalelo = nextPar;
-    if (nextBcv > 0 || nextPar > 0) patch.rateUpdatedAt = updatedAt;
-
-    if (Object.keys(patch).length > 0) {
-      const updated = updateSettings(patch);
-      return {
-        rateBcv: updated.rateBcv,
-        rateParalelo: updated.rateParalelo,
-        rateUpdatedAt: updated.rateUpdatedAt,
-      };
-    }
-
-    return {
-      rateBcv: settingsRef.current.rateBcv,
-      rateParalelo: settingsRef.current.rateParalelo,
-      rateUpdatedAt: settingsRef.current.rateUpdatedAt,
-    };
-  }, [updateSettings]);
 
   const exportBackupJson = useCallback(
     () => ({
@@ -2687,6 +3337,7 @@ export function StoreProvider({ children }) {
       customers: customersRef.current,
       expenses: expensesRef.current,
       movements: movementsRef.current,
+      closings: closingsRef.current,
       settings: settingsRef.current,
     }),
     [],
@@ -2694,6 +3345,7 @@ export function StoreProvider({ children }) {
 
   const importBackupJson = useCallback(
     (snapshot) => {
+      if (!isDemo && pbAuth) assertCanPerform(role, ACTIONS.SETTINGS_MANAGE);
       if (!snapshot || typeof snapshot !== 'object') {
         throw new Error('El archivo de respaldo no tiene un formato JSON valido.');
       }
@@ -2704,6 +3356,7 @@ export function StoreProvider({ children }) {
         Array.isArray(snapshot.customers) ||
         Array.isArray(snapshot.expenses) ||
         Array.isArray(snapshot.movements) ||
+        Array.isArray(snapshot.closings) ||
         (snapshot.settings && typeof snapshot.settings === 'object');
 
       if (!hasValidDataset) {
@@ -2714,13 +3367,16 @@ export function StoreProvider({ children }) {
       if (Array.isArray(snapshot.sales)) commitSales(snapshot.sales);
       if (Array.isArray(snapshot.customers)) commitCustomers(snapshot.customers);
       if (Array.isArray(snapshot.expenses)) commitExpenses(snapshot.expenses);
+      if (Array.isArray(snapshot.closings)) commitClosings(snapshot.closings);
       if (Array.isArray(snapshot.movements)) commitMovements(snapshot.movements);
       if (snapshot.settings && typeof snapshot.settings === 'object') {
         commitSettings(normalizeSettings(snapshot.settings));
       }
 
-      if (pbAuth && (!online || !connected)) {
-        for (const name of DATASETS) markDirty(name);
+      if (pbAuth) {
+        for (const name of DATASETS) {
+          if (Array.isArray(snapshot[name]) || (name === 'settings' && snapshot.settings)) markDirty(name);
+        }
       }
 
       return {
@@ -2731,6 +3387,7 @@ export function StoreProvider({ children }) {
           customers: customersRef.current.length,
           expenses: expensesRef.current.length,
           movements: movementsRef.current.length,
+          closings: closingsRef.current.length,
         },
       };
     },
@@ -2740,10 +3397,11 @@ export function StoreProvider({ children }) {
       commitCustomers,
       commitExpenses,
       commitMovements,
+      commitClosings,
       commitSettings,
+      isDemo,
+      role,
       pbAuth,
-      online,
-      connected,
       markDirty,
     ],
   );
@@ -2844,6 +3502,11 @@ export function StoreProvider({ children }) {
     [activeRate],
   );
 
+  const buildAbonoReceiptText = useCallback(
+    (sale, payment) => buildAbonoReceiptTextFromData(sale, payment, settingsRef.current, activeRate),
+    [activeRate],
+  );
+
   const buildDebtReminderText = useCallback(
     (customerDebt) =>
       buildDebtReminderTextFromData(customerDebt, settingsRef.current, activeRate),
@@ -2876,6 +3539,7 @@ export function StoreProvider({ children }) {
       customers,
       expenses,
       movements,
+      closings,
       settings,
       activeRate,
       rateMode,
@@ -2891,14 +3555,18 @@ export function StoreProvider({ children }) {
       // Clientes
       addCustomer,
       updateCustomer,
+      deleteCustomer,
       // Ventas / POS
       findDuplicateProof,
       createSale,
       cancelSale,
+      returnSaleItem,
       registerDebtPayment,
       // Gastos
       addExpense,
       deleteExpense,
+      createCashClosing,
+      deleteCashClosing,
       // Configuracion, Roles y Backup
       updateSettings,
       refreshBcvRate,
@@ -2912,6 +3580,7 @@ export function StoreProvider({ children }) {
       openDebtsByCustomer,
       buildReceiptText,
       buildDebtReminderText,
+      buildAbonoReceiptText,
     }),
     [
       user,
@@ -2936,6 +3605,7 @@ export function StoreProvider({ children }) {
       customers,
       expenses,
       movements,
+      closings,
       settings,
       activeRate,
       rateMode,
@@ -2948,12 +3618,16 @@ export function StoreProvider({ children }) {
       uploadProductMedia,
       addCustomer,
       updateCustomer,
+      deleteCustomer,
       findDuplicateProof,
       createSale,
       cancelSale,
+      returnSaleItem,
       registerDebtPayment,
       addExpense,
       deleteExpense,
+      createCashClosing,
+      deleteCashClosing,
       updateSettings,
       refreshBcvRate,
       exportBackupJson,
@@ -2965,6 +3639,7 @@ export function StoreProvider({ children }) {
       openDebtsByCustomer,
       buildReceiptText,
       buildDebtReminderText,
+      buildAbonoReceiptText,
     ],
   );
 

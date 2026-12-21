@@ -324,12 +324,14 @@ export function computeCashDrawerBreakdown(
   period = 'hoy',
   activeRate = 0,
   now = new Date(),
+  dateFilter,
 ) {
   const safeSales = Array.isArray(sales) ? sales : [];
   const nowRef = normalizeNow(now);
+  const inRange = dateFilter ?? ((date) => isInPeriod(date, period, nowRef));
   const fallbackRate = Math.max(0, num(activeRate, 0));
 
-  const totals = {};
+  const totals = Object.create(null);
   for (const m of DRAWER_METHODS) {
     totals[m.id] = { id: m.id, label: m.label, usd: 0, bs: 0, count: 0 };
   }
@@ -350,11 +352,33 @@ export function computeCashDrawerBreakdown(
   const rateSplitPar = { count: 0, usd: 0, bs: 0 };
 
   for (const s of safeSales) {
-    if (isVoidedSale(s)) continue;
+    const voided = isVoidedSale(s);
+    if (voided && !s?.cancelledByReturn) continue;
     const saleRate = getSaleRate(s, fallbackRate);
     const saleDate = getSaleDateRaw(s);
 
-    if (isInPeriod(saleDate, period, nowRef)) {
+    const saleInRange = inRange(saleDate);
+
+    // Los pagos originales y los reintegros pueden pertenecer a jornadas distintas.
+    const returns = Array.isArray(s.returns) ? s.returns : [];
+    for (const entry of returns) {
+      const usd = round2(num(entry?.refundUsd));
+      const bs = round2(num(entry?.refundBs, usd * saleRate));
+      if ((usd <= 0 && bs <= 0) || !inRange(entry.createdAt)) continue;
+      const row = totals[entry.refundMethod] || totals.efectivo_usd;
+      row.usd = round2(row.usd - usd);
+      row.bs = round2(row.bs - bs);
+      row.count += 1;
+      if (row.id === 'pago_movil') {
+        const { accId, accLabel } = extractAccountIdentifiers(entry, s);
+        const acc = resolveAccountTarget(accId, accLabel, pmBuckets, unassignedPm);
+        acc.usd = round2(acc.usd - usd);
+        acc.bs = round2(acc.bs - bs);
+        acc.count += 1;
+      }
+    }
+
+    if (saleInRange && !voided) {
       const sUsd = round2(num(s.totalUsd, 0));
       const sBs =
         s.totalBs !== undefined && s.totalBs !== null && num(s.totalBs, 0) > 0
@@ -369,7 +393,7 @@ export function computeCashDrawerBreakdown(
     }
 
     if (s.paymentMethod !== 'fiado') {
-      if (!isInPeriod(saleDate, period, nowRef)) continue;
+      if (!saleInRange) continue;
 
       const validSplits =
         s.paymentMethod === 'mixto' && Array.isArray(s.paymentSplits)
@@ -402,27 +426,34 @@ export function computeCashDrawerBreakdown(
             acc.count += 1;
           }
         }
+        // Los importes del pago mixto son brutos. Solo descontar el vuelto una vez.
+        if (num(s.changeUsd) > 0) {
+          const inBs = s.changeCurrency ? s.changeCurrency === 'BS'
+            : usedMethods.has('efectivo_bs') && !usedMethods.has('efectivo_usd');
+          const cash = inBs ? totals.efectivo_bs : totals.efectivo_usd;
+          cash.usd = round2(cash.usd - num(s.changeUsd));
+          cash.bs = round2(cash.bs - num(s.changeBs, s.changeUsd * saleRate));
+          usedMethods.add(cash.id);
+        }
         for (const mKey of usedMethods) {
           totals[mKey].count += 1;
         }
       } else {
         const mKey = totals[s.paymentMethod] ? s.paymentMethod : 'efectivo_usd';
-        const rawPaid = s.paidUsd !== undefined && s.paidUsd !== null ? s.paidUsd : s.totalUsd;
-        const rawTotalUsd = num(s.totalUsd, 0);
+        // En ventas simples la nota ya refleja las devoluciones. Reconstruir el cobro inicial.
+        const rawTotalUsd = round2(num(s.totalUsd) + returns.reduce((sum, r) => sum + num(r?.amountUsd), 0));
+        const rawTotalBs = round2(num(s.totalBs, num(s.totalUsd) * saleRate) +
+          returns.reduce((sum, r) => sum + num(r?.amountBs, num(r?.amountUsd) * saleRate), 0));
+        const rawPaid = returns.length ? rawTotalUsd : s.paidUsd ?? rawTotalUsd;
         let amtUsd = round2(num(rawPaid, 0));
         let amtBs;
 
-        if (amtUsd <= 0 && num(s.totalBs, 0) > 0 && saleRate > 0) {
-          amtUsd = round2(num(s.totalBs, 0) / saleRate);
+        if (amtUsd <= 0 && rawTotalBs > 0 && saleRate > 0) {
+          amtUsd = round2(rawTotalBs / saleRate);
         }
 
-        if (
-          s.totalBs !== undefined &&
-          s.totalBs !== null &&
-          num(s.totalBs, 0) > 0 &&
-          Math.abs(amtUsd - rawTotalUsd) < 0.01
-        ) {
-          amtBs = round2(num(s.totalBs, 0));
+        if (rawTotalBs > 0 && Math.abs(amtUsd - rawTotalUsd) < 0.01) {
+          amtBs = rawTotalBs;
         } else {
           amtBs = round2(amtUsd * saleRate);
         }
@@ -442,7 +473,7 @@ export function computeCashDrawerBreakdown(
     } else {
       const payList = Array.isArray(s.payments) ? s.payments : [];
       for (const pay of payList) {
-        if (!pay || !isInPeriod(pay.createdAt || pay.date, period, nowRef)) continue;
+        if (!pay || !inRange(pay.createdAt || pay.date)) continue;
         const rawMethod = String(pay.method || 'efectivo_usd').trim();
         const mKey = totals[rawMethod] && rawMethod !== 'mixto' ? rawMethod : 'efectivo_usd';
         const payRate = num(pay.rateApplied ?? pay.rate, 0) || saleRate;

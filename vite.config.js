@@ -91,4 +91,28 @@ export default defineConfig({
       },
     }),
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const normalized = String(id || '').replace(/\\/g, '/');
+          if (!normalized.includes('/node_modules/')) return undefined;
+          if (
+            normalized.includes('/node_modules/react/') ||
+            normalized.includes('/node_modules/react-dom/') ||
+            normalized.includes('/node_modules/scheduler/')
+          ) {
+            return 'vendor-react';
+          }
+          if (
+            normalized.includes('/node_modules/pocketbase/') ||
+            normalized.includes('/node_modules/lucide-react/')
+          ) {
+            return 'vendor-core';
+          }
+          return undefined;
+        },
+      },
+    },
+  },
 });

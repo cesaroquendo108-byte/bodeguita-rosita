@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import {
   Flame,
   KeyRound,
@@ -11,12 +11,13 @@ import { StoreProvider, useStore } from './context/StoreContext.jsx';
 import Layout from './components/Layout.jsx';
 import LoginView from './pages/LoginView.jsx';
 import PosView from './pages/PosView.jsx';
-import InventoryView from './pages/InventoryView.jsx';
-import DashboardView from './pages/DashboardView.jsx';
-import DebtsView from './pages/DebtsView.jsx';
-import ExpensesView from './pages/ExpensesView.jsx';
-import SalesHistoryView from './pages/SalesHistoryView.jsx';
-import SettingsTeamView from './pages/SettingsTeamView.jsx';
+
+const InventoryView = React.lazy(() => import('./pages/InventoryView.jsx'));
+const DashboardView = React.lazy(() => import('./pages/DashboardView.jsx'));
+const DebtsView = React.lazy(() => import('./pages/DebtsView.jsx'));
+const ExpensesView = React.lazy(() => import('./pages/ExpensesView.jsx'));
+const SalesHistoryView = React.lazy(() => import('./pages/SalesHistoryView.jsx'));
+const SettingsTeamView = React.lazy(() => import('./pages/SettingsTeamView.jsx'));
 
 function extractResetTokenFromLocation() {
   if (typeof window === 'undefined' || !window.location) return '';
@@ -345,12 +346,20 @@ function Shell() {
   return (
     <Layout activeTab={activeTab} setActiveTab={setActiveTab} loading={loading}>
       {activeTab === 'pos' && <PosView onGoInventory={() => setActiveTab('inventory')} />}
-      {activeTab === 'inventory' && <InventoryView />}
-      {activeTab === 'dashboard' && <DashboardView onGoTab={setActiveTab} />}
-      {activeTab === 'debts' && <DebtsView />}
-      {activeTab === 'expenses' && <ExpensesView />}
-      {activeTab === 'sales' && <SalesHistoryView />}
-      {activeTab === 'settings' && <SettingsTeamView />}
+      <Suspense
+        fallback={
+          <div className="card card-pad" style={{ textAlign: 'center', color: 'var(--ink-muted)' }}>
+            Cargando modulo...
+          </div>
+        }
+      >
+        {activeTab === 'inventory' && <InventoryView />}
+        {activeTab === 'dashboard' && <DashboardView onGoTab={setActiveTab} />}
+        {activeTab === 'debts' && <DebtsView />}
+        {activeTab === 'expenses' && <ExpensesView />}
+        {activeTab === 'sales' && <SalesHistoryView />}
+        {activeTab === 'settings' && <SettingsTeamView />}
+      </Suspense>
     </Layout>
   );
 }

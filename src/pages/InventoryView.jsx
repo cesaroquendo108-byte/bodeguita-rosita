@@ -15,7 +15,11 @@ import {
   Check,
   DollarSign,
   Lock,
+  History,
 } from 'lucide-react';
+import ComboBuilder from '../components/ComboBuilder.jsx';
+import KardexModal from '../components/KardexModal.jsx';
+import { comboTotals, computeComboEffectiveStock, formatComboComponentsSummary } from '../lib/combos.js';
 import { useStore } from '../context/StoreContext.jsx';
 import { formatBs, formatUsd, round2, parseVeNumber } from '../lib/rates.js';
 import { exportCatalogExcel } from '../lib/exportExcel.js';
@@ -74,6 +78,8 @@ function compressImage(file, maxSize = 720, quality = 0.82) {
 function emptyProductForm(defaultCategory = 'Otro') {
   return {
     name: '',
+    isCombo: false,
+    comboItems: [],
     sku: '',
     brand: '',
     category: defaultCategory,
@@ -94,6 +100,8 @@ function emptyProductForm(defaultCategory = 'Otro') {
 export default function InventoryView() {
   const {
     products = [],
+    movements = [],
+    sales = [],
     categories: storeCategories = [],
     settings = {},
     activeRate = 0,
@@ -106,9 +114,11 @@ export default function InventoryView() {
     uploadProductMedia,
   } = useStore();
 
+  const canExportExcel = can(role, ACTIONS.EXPORT_EXCEL, { isDemo });
   const canViewCost = can(role, ACTIONS.INVENTORY_COST, { isDemo });
   const canEditPrice = can(role, ACTIONS.INVENTORY_EDIT_PRICE, { isDemo });
 
+  const [kardexProductId, setKardexProductId] = useState(null);
   const [viewMode, setViewMode] = useState('cards');
   const [query, setQuery] = useState('');
   const deferredQuery = useDeferredValue(query);
@@ -145,6 +155,11 @@ export default function InventoryView() {
     [products],
   );
 
+  const productsById = useMemo(() => new Map(activeProducts.map((p) => [p.id, p])), [activeProducts]);
+  const stockById = useMemo(() => new Map(activeProducts.map(
+    (p) => [p.id, computeComboEffectiveStock(p, productsById)],
+  )), [activeProducts, productsById]);
+
   const categories = useMemo(() => {
     if (Array.isArray(storeCategories) && storeCategories.length > 0) return storeCategories;
     const set = new Set();
@@ -170,8 +185,8 @@ export default function InventoryView() {
   }, [activeProducts, canViewCost]);
 
   const lowStockCount = useMemo(
-    () => activeProducts.filter((p) => Number(p.stockUnidades || 0) <= Number(p.stockMinimo || 5)).length,
-    [activeProducts],
+    () => activeProducts.filter((p) => stockById.get(p.id) <= Number(p.stockMinimo ?? 5)).length,
+    [activeProducts, stockById],
   );
   const zeroPriceCount = useMemo(
     () => activeProducts.filter((p) => Number(p.precioUnidadUsd || 0) <= 0).length,
@@ -184,12 +199,13 @@ export default function InventoryView() {
       const cat = p.category || p.categoria;
       const name = p.name || p.nombre || '';
       if (selectedCategory !== 'Todas' && cat !== selectedCategory) return false;
-      if (filterLowStock && Number(p.stockUnidades || 0) > Number(p.stockMinimo || 5)) return false;
+      if (filterLowStock && stockById.get(p.id) > Number(p.stockMinimo ?? 5)) return false;
       if (filterZeroPrice && Number(p.precioUnidadUsd || 0) > 0) return false;
       if (!hasQuery) return true;
-      return matchesSearchQuery([name, p.sku, p.brand, cat, p.calibre], deferredQuery);
+      const summary = formatComboComponentsSummary(p, productsById);
+      return matchesSearchQuery([name, p.sku, p.brand, cat, p.calibre, summary], deferredQuery);
     });
-  }, [activeProducts, deferredQuery, selectedCategory, filterLowStock, filterZeroPrice]);
+  }, [activeProducts, productsById, stockById, deferredQuery, selectedCategory, filterLowStock, filterZeroPrice]);
 
   const openCreateModal = () => {
     if (!canEditPrice) return;
@@ -203,6 +219,8 @@ export default function InventoryView() {
     setEditingId(product.id);
     setForm({
       name: product.name || product.nombre || '',
+      isCombo: Boolean(product.isCombo),
+      comboItems: Array.isArray(product.comboItems) ? product.comboItems : [],
       sku: product.sku || '',
       brand: product.brand || '',
       category: product.category || product.categoria || categories[0] || 'Otro',
@@ -214,7 +232,8 @@ export default function InventoryView() {
       precioUnidadUsd: Number(product.precioUnidadUsd || 0),
       precioCajaUsd: Number(product.precioCajaUsd || 0),
       stockUnidades: Number(product.stockUnidades || 0),
-      stockMinimo: Number(product.stockMinimo || 4),
+      originalStock: Number(product.stockUnidades || 0),
+      stockMinimo: Number(product.stockMinimo ?? 4),
       notasEmpaque: product.notasEmpaque || '',
       foto: product.foto || '',
     });
@@ -259,6 +278,25 @@ export default function InventoryView() {
       return;
     }
 
+    const comboItems = form.isCombo ? form.comboItems.map(({ productId, qty }) => {
+      const p = productsById.get(productId);
+      return { productId, name: p?.name || p?.nombre || '', qty: Number(qty) };
+    }) : [];
+    if (canEditPrice && form.isCombo) {
+      if (!comboItems.length) {
+        setFormError('Agrega al menos un componente al combo.');
+        return;
+      }
+      if (comboItems.some(({ productId, name, qty }) =>
+        !name || productId === editingId || productsById.get(productId)?.isCombo || !Number.isSafeInteger(qty) || qty < 1
+      )) {
+        setFormError('Revisa los componentes. Cada producto debe estar disponible y tener una cantidad entera positiva.');
+        return;
+      }
+    }
+
+    // Una venta en otro teléfono puede haber cambiado el stock mientras se editaba la ficha.
+    const stockUnidades = Math.max(0, Math.round(numVe(form.stockUnidades)));
     const payload = {
       name: form.name.trim(),
       nombre: form.name.trim(),
@@ -267,17 +305,19 @@ export default function InventoryView() {
       category: form.category || 'Otro',
       categoria: form.category || 'Otro',
       cantidadCajaTexto: form.cantidadCajaTexto.trim(),
-      unidadesPorCaja: Math.max(1, Math.round(numVe(form.unidadesPorCaja || 1))),
+      unidadesPorCaja: form.isCombo ? 1 : Math.max(1, Math.round(numVe(form.unidadesPorCaja || 1))),
       tirosPorUnidad: form.tirosPorUnidad === '' ? null : numVe(form.tirosPorUnidad),
       calibre: form.calibre.trim(),
       ...(canViewCost ? { costoCajaUsd: round2(Math.max(0, numVe(form.costoCajaUsd))) } : {}),
       ...(canEditPrice
         ? {
             precioUnidadUsd: round2(Math.max(0, numVe(form.precioUnidadUsd))),
-            precioCajaUsd: round2(Math.max(0, numVe(form.precioCajaUsd))),
+            precioCajaUsd: form.isCombo ? 0 : round2(Math.max(0, numVe(form.precioCajaUsd))),
+            isCombo: form.isCombo,
+            comboItems,
           }
         : {}),
-      stockUnidades: Math.max(0, Math.round(numVe(form.stockUnidades))),
+      ...(!form.isCombo && stockUnidades !== form.originalStock ? { stockUnidades } : {}),
       stockMinimo: Math.max(0, Math.round(numVe(form.stockMinimo))),
       notasEmpaque: form.notasEmpaque.trim(),
       foto: form.foto,
@@ -325,7 +365,7 @@ export default function InventoryView() {
             precioCajaUsd: round2(Math.max(0, numVe(draft.precioCajaUsd))),
           }
         : {}),
-      stockUnidades: Math.max(0, Math.round(numVe(draft.stockUnidades))),
+      ...(!product.isCombo ? { stockUnidades: Math.max(0, Math.round(numVe(draft.stockUnidades))) } : {}),
     };
 
     const unchanged =
@@ -333,7 +373,7 @@ export default function InventoryView() {
       (!canEditPrice ||
         (patch.precioUnidadUsd === round2(Number(product.precioUnidadUsd || 0)) &&
           patch.precioCajaUsd === round2(Number(product.precioCajaUsd || 0)))) &&
-      patch.stockUnidades === Number(product.stockUnidades || 0);
+      (product.isCombo || patch.stockUnidades === Number(product.stockUnidades || 0));
 
     if (unchanged) {
       if (closeCard) {
@@ -401,7 +441,7 @@ export default function InventoryView() {
   };
 
   const handleExportExcel = async () => {
-    if (typeof exportCatalogExcel !== 'function' || exporting) return;
+    if (!canExportExcel || exporting) return;
     setExporting(true);
     try {
       await exportCatalogExcel(activeProducts, {
@@ -458,12 +498,23 @@ export default function InventoryView() {
           <button
             type="button"
             className="btn btn-outline btn-sm"
-            onClick={handleExportExcel}
-            disabled={exporting}
+            onClick={() => setKardexProductId('')}
           >
-            <Download size={14} />
-            <span>{exporting ? 'Exportando...' : 'Excel'}</span>
+            <History size={14} />
+            <span>Movimientos ({movements.length})</span>
           </button>
+
+          {canExportExcel && (
+            <button
+              type="button"
+              className="btn btn-outline btn-sm"
+              onClick={handleExportExcel}
+              disabled={exporting}
+            >
+              <Download size={14} />
+              <span>{exporting ? 'Exportando...' : 'Excel'}</span>
+            </button>
+          )}
 
           {canEditPrice && (
             <button type="button" className="btn btn-primary btn-sm" onClick={openCreateModal}>
@@ -571,11 +622,12 @@ export default function InventoryView() {
       ) : viewMode === 'cards' ? (
         <div className="pos-grid inventory-grid">
           {filteredProducts.map((p) => {
-            const stock = Number(p.stockUnidades || 0);
-            const minStock = Number(p.stockMinimo || 5);
+            const stock = stockById.get(p.id);
+            const minStock = Number(p.stockMinimo ?? 5);
             const unitsPerBox = Math.max(1, Number(p.unidadesPorCaja || 1));
             const fullBoxes = Math.floor(stock / unitsPerBox);
-            const unitCost = unitsPerBox > 0 ? round2(Number(p.costoCajaUsd || 0) / unitsPerBox) : 0;
+            const unitCost = Number(p.costoUnidadUsd || 0) || round2(Number(p.costoCajaUsd || 0) / unitsPerBox) ||
+              (p.isCombo && canViewCost ? comboTotals(p.comboItems || [], productsById).cost : 0);
             const unitPrice = Number(p.precioUnidadUsd || 0);
             const boxPrice = Number(p.precioCajaUsd || 0);
             const isQuickEditing = Boolean(quickEditCards[p.id]);
@@ -602,7 +654,7 @@ export default function InventoryView() {
                       stock <= 0 ? 'zero' : stock <= minStock ? 'low' : ''
                     }`}
                   >
-                    {stock} uds{unitsPerBox > 1 ? ` · ${fullBoxes} cj` : ''}
+                    {stock} {p.isCombo ? 'combos' : 'uds'}{unitsPerBox > 1 ? ` · ${fullBoxes} cj` : ''}
                   </span>
                 </div>
 
@@ -613,6 +665,11 @@ export default function InventoryView() {
                       {p.sku && <span className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)' }}>{p.sku}</span>}
                     </div>
                     <h3 className="product-title" style={{ marginTop: 6 }}>{p.name || p.nombre}</h3>
+                    {p.isCombo && (
+                      <div className="combo-components-note">
+                        <span className="combo-badge">Combo</span> {formatComboComponentsSummary(p, productsById)}
+                      </div>
+                    )}
                     {p.brand && (
                       <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
                         {p.brand}
@@ -631,7 +688,7 @@ export default function InventoryView() {
                       <div className="mobile-inline-card-grid">
                         {canViewCost && (
                           <div>
-                            <label className="mobile-inline-field-label">Costo Caja $</label>
+                            <label className="mobile-inline-field-label">{p.isCombo ? 'Costo $' : 'Costo Caja $'}</label>
                             <input
                               type="number"
                               min="0"
@@ -671,7 +728,7 @@ export default function InventoryView() {
                             min="0"
                             step="0.01"
                             className="input input-sm mono"
-                            disabled={!canEditPrice}
+                            disabled={!canEditPrice || p.isCombo}
                             value={draft.precioCajaUsd}
                             onChange={(e) =>
                               setTableDrafts((prev) => ({
@@ -688,7 +745,8 @@ export default function InventoryView() {
                             min="0"
                             step="1"
                             className="input input-sm mono"
-                            value={draft.stockUnidades}
+                            disabled={p.isCombo}
+                            value={p.isCombo ? stock : draft.stockUnidades}
                             onChange={(e) =>
                               setTableDrafts((prev) => ({
                                 ...prev,
@@ -758,7 +816,7 @@ export default function InventoryView() {
                               ? formatUsd(unitCost)
                               : 'Unitario'}
                         </div>
-                        {canViewCost && (
+                        {canViewCost && !p.isCombo && (
                           <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
                             Costo cj: {formatUsd(Number(p.costoCajaUsd || 0))}
                           </div>
@@ -773,6 +831,7 @@ export default function InventoryView() {
                       className={`btn btn-xs ${isQuickEditing ? 'btn-dark' : isSaved ? 'btn-success' : 'btn-soft-accent'}`}
                       style={{ width: '100%' }}
                       onClick={() => toggleQuickCard(p.id)}
+                      disabled={p.isCombo && !canEditPrice}
                     >
                       <DollarSign size={13} />
                       <span>
@@ -780,22 +839,29 @@ export default function InventoryView() {
                           ? 'Ocultar editor'
                           : isSaved
                             ? 'Guardado'
-                            : canEditPrice
-                              ? 'Precio/Stock'
-                              : 'Stock rapido'}
+                            : p.isCombo
+                              ? canEditPrice ? 'Precio' : 'Stock calculado'
+                              : canEditPrice ? 'Precio/Stock' : 'Stock rápido'}
                       </span>
                     </button>
 
+                    <button type="button" className="btn btn-outline btn-xs" onClick={() => setKardexProductId(p.id)}>
+                      <History size={13} />
+                      <span>Kárdex</span>
+                    </button>
+
                     <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <button
-                        type="button"
-                        className="btn btn-outline btn-xs"
-                        style={{ flex: 1, padding: '5px 6px' }}
-                        onClick={() => openStockModal(p)}
-                      >
-                        <ArrowUpDown size={12} />
-                        <span>Stock</span>
-                      </button>
+                      {!p.isCombo && (
+                        <button
+                          type="button"
+                          className="btn btn-outline btn-xs"
+                          style={{ flex: 1, padding: '5px 6px' }}
+                          onClick={() => openStockModal(p)}
+                        >
+                          <ArrowUpDown size={12} />
+                          <span>Stock</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn btn-outline btn-xs"
@@ -847,7 +913,8 @@ export default function InventoryView() {
                   stockUnidades: String(p.stockUnidades || 0),
                 };
                 const unitsPerBox = Math.max(1, Number(p.unidadesPorCaja || 1));
-                const isLow = Number(draft.stockUnidades || 0) <= Number(p.stockMinimo || 5);
+                const stock = p.isCombo ? stockById.get(p.id) : draft.stockUnidades;
+                const isLow = Number(stock) <= Number(p.stockMinimo ?? 5);
                 const isSaved = savedRowId === p.id;
 
                 return (
@@ -888,7 +955,7 @@ export default function InventoryView() {
 
                     <td>
                       <div style={{ fontSize: 12 }}>
-                        <div>{unitsPerBox > 1 ? `x${unitsPerBox} uds/caja` : 'Unitario'}</div>
+                        <div>{p.isCombo ? 'Combo' : unitsPerBox > 1 ? `x${unitsPerBox} uds/caja` : 'Unitario'}</div>
                         {p.cantidadCajaTexto && (
                           <div style={{ fontSize: 11, color: 'var(--ink-muted)' }}>
                             {p.cantidadCajaTexto}
@@ -947,7 +1014,7 @@ export default function InventoryView() {
                         min="0"
                         step="0.01"
                         className="input input-sm mono"
-                        disabled={!canEditPrice}
+                        disabled={!canEditPrice || p.isCombo}
                         title={!canEditPrice ? 'Solo administradores pueden editar precios' : undefined}
                         value={draft.precioCajaUsd}
                         onChange={(e) =>
@@ -970,7 +1037,8 @@ export default function InventoryView() {
                         style={{
                           borderColor: isLow ? 'var(--warning)' : undefined,
                         }}
-                        value={draft.stockUnidades}
+                        disabled={p.isCombo}
+                        value={stock}
                         onChange={(e) =>
                           setTableDrafts((prev) => ({
                             ...prev,
@@ -992,13 +1060,23 @@ export default function InventoryView() {
                         >
                           <Check size={13} />
                         </button>
+                        {!p.isCombo && (
+                          <button
+                            type="button"
+                            className="btn btn-outline btn-xs"
+                            onClick={() => openStockModal(p)}
+                            title="Ajustar stock"
+                          >
+                            <ArrowUpDown size={13} />
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="btn btn-outline btn-xs"
-                          onClick={() => openStockModal(p)}
-                          title="Ajustar stock"
+                          onClick={() => setKardexProductId(p.id)}
+                          title="Kárdex"
                         >
-                          <ArrowUpDown size={13} />
+                          <History size={13} />
                         </button>
                         <button
                           type="button"
@@ -1016,6 +1094,16 @@ export default function InventoryView() {
             </tbody>
           </table>
         </div>
+      )}
+
+      {kardexProductId !== null && (
+        <KardexModal
+          products={products}
+          movements={movements}
+          sales={sales}
+          initialProductId={kardexProductId}
+          onClose={() => setKardexProductId(null)}
+        />
       )}
 
       {/* Modal Create / Edit Product */}
@@ -1043,15 +1131,6 @@ export default function InventoryView() {
             </div>
 
             <form onSubmit={handleSaveModal} className="modal-body stack-md">
-              {formError && (
-                <div className="alert alert-danger">
-                  <div className="alert-content">
-                    <AlertTriangle size={15} />
-                    <span>{formError}</span>
-                  </div>
-                </div>
-              )}
-
               {/* Photo uploader */}
               <div style={{ display: 'flex', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
                 <div
@@ -1130,6 +1209,15 @@ export default function InventoryView() {
                 </div>
               </div>
 
+              {canEditPrice && (
+                <ComboBuilder
+                  form={form}
+                  setForm={setForm}
+                  productsById={productsById}
+                  editingId={editingId}
+                />
+              )}
+
               <div className="form-grid-3">
                 <div>
                   <label className="field-label">Marca</label>
@@ -1178,7 +1266,8 @@ export default function InventoryView() {
                     type="number"
                     min="1"
                     className="input mono"
-                    value={form.unidadesPorCaja}
+                    disabled={form.isCombo}
+                    value={form.isCombo ? 1 : form.unidadesPorCaja}
                     onChange={(e) => setForm({ ...form, unidadesPorCaja: e.target.value })}
                   />
                 </div>
@@ -1198,7 +1287,7 @@ export default function InventoryView() {
               <div className={canViewCost ? 'form-grid-3' : 'form-grid-2'}>
                 {canViewCost && (
                   <div>
-                    <label className="field-label">Costo por caja (USD)</label>
+                    <label className="field-label">{form.isCombo ? 'Costo del combo (USD)' : 'Costo por caja (USD)'}</label>
                     <input
                       type="number"
                       min="0"
@@ -1210,7 +1299,7 @@ export default function InventoryView() {
                   </div>
                 )}
                 <div>
-                  <label className="field-label">Precio venta unidad (USD)</label>
+                  <label className="field-label">{form.isCombo ? 'Precio del combo (USD)' : 'Precio venta unidad (USD)'}</label>
                   <input
                     type="number"
                     min="0"
@@ -1228,8 +1317,8 @@ export default function InventoryView() {
                     min="0"
                     step="0.01"
                     className="input mono"
-                    disabled={!canEditPrice}
-                    value={form.precioCajaUsd}
+                    disabled={!canEditPrice || form.isCombo}
+                    value={form.isCombo ? 0 : form.precioCajaUsd}
                     onChange={(e) => setForm({ ...form, precioCajaUsd: e.target.value })}
                   />
                 </div>
@@ -1237,12 +1326,13 @@ export default function InventoryView() {
 
               <div className="form-grid-2">
                 <div>
-                  <label className="field-label">Stock actual (unidades)</label>
+                  <label className="field-label">{form.isCombo ? 'Combos disponibles' : 'Stock actual (unidades)'}</label>
                   <input
                     type="number"
                     min="0"
                     className="input mono"
-                    value={form.stockUnidades}
+                    disabled={form.isCombo}
+                    value={form.isCombo ? computeComboEffectiveStock(form, productsById) : form.stockUnidades}
                     onChange={(e) => setForm({ ...form, stockUnidades: e.target.value })}
                   />
                 </div>
@@ -1267,6 +1357,15 @@ export default function InventoryView() {
                   onChange={(e) => setForm({ ...form, notasEmpaque: e.target.value })}
                 />
               </div>
+
+              {formError && (
+                <div className="alert alert-danger">
+                  <div className="alert-content">
+                    <AlertTriangle size={15} />
+                    <span>{formError}</span>
+                  </div>
+                </div>
+              )}
 
               <div className="modal-footer" style={{ margin: '0 -18px -16px' }}>
                 <button

@@ -19,6 +19,8 @@ import {
 import pb from '../lib/pocketbase.js';
 import { useStore } from '../context/StoreContext.jsx';
 import { formatBs, formatUsd, parseVeNumber, round2 } from '../lib/rates.js';
+import { can, ACTIONS } from '../lib/permissions.js';
+import { isComboProduct, computeComboEffectiveStock, formatComboComponentsSummary } from '../lib/combos.js';
 import { matchesSearchQuery } from '../lib/search.js';
 import { computeFileSha256, verifyPaymentProofClient } from '../lib/paymentProof.js';
 import ReceiptModal from '../components/ReceiptModal.jsx';
@@ -127,6 +129,8 @@ const EMPTY_MIXTO_AMOUNTS = {
 export default function PosView({ onGoInventory }) {
   const {
     products = [],
+    role,
+    isDemo,
     categories: storeCategories = [],
     customers = [],
     settings = {},
@@ -139,6 +143,7 @@ export default function PosView({ onGoInventory }) {
     findDuplicateProof,
   } = useStore();
 
+  const canEditPrice = can(role, ACTIONS.INVENTORY_EDIT_PRICE, { isDemo });
   const initialDraftRef = useRef(undefined);
   if (initialDraftRef.current === undefined) {
     initialDraftRef.current = readInitialPosDraft();
@@ -170,6 +175,10 @@ export default function PosView({ onGoInventory }) {
   const [discountUsd, setDiscountUsd] = useState(() =>
     typeof initialDraft?.discountUsd === 'string' ? initialDraft.discountUsd : '',
   );
+  const [discountMode, setDiscountMode] = useState(() => {
+    const mode = initialDraft?.discountMode;
+    return mode === 'pct' || mode === 'bs' ? mode : 'usd';
+  });
   const [paymentMethod, setPaymentMethod] = useState(() =>
     typeof initialDraft?.paymentMethod === 'string' && initialDraft.paymentMethod
       ? initialDraft.paymentMethod
@@ -187,6 +196,7 @@ export default function PosView({ onGoInventory }) {
       ? initialDraft.mixtoAmounts
       : {}),
   }));
+  const [changeCurrency, setChangeCurrency] = useState(initialDraft?.changeCurrency || '');
   const [receivedInput, setReceivedInput] = useState('');
   const [receivedCurrency, setReceivedCurrency] = useState('USD');
   const [fiadoAbonoUsd, setFiadoAbonoUsd] = useState('');
@@ -240,10 +250,12 @@ export default function PosView({ onGoInventory }) {
             cart,
             customerId,
             discountUsd,
+            discountMode,
             paymentMethod,
             pagoMovilAccountId,
             reference,
             mixtoAmounts,
+            changeCurrency,
             saleNote,
           }),
         );
@@ -256,10 +268,12 @@ export default function PosView({ onGoInventory }) {
     cart,
     customerId,
     discountUsd,
+    discountMode,
     paymentMethod,
     pagoMovilAccountId,
     reference,
     mixtoAmounts,
+    changeCurrency,
     saleNote,
   ]);
 
@@ -326,6 +340,11 @@ export default function PosView({ onGoInventory }) {
         ? parallelRate
         : bcvRate;
 
+  const prodById = useMemo(
+    () => new Map(products.filter((p) => p && p.id).map((p) => [p.id, p])),
+    [products],
+  );
+
   const activeProducts = useMemo(
     () => products.filter((p) => p?.activo !== false),
     [products],
@@ -356,9 +375,10 @@ export default function PosView({ onGoInventory }) {
       if (onlyZeroPrice && Number(p?.precioUnidadUsd || 0) > 0) return false;
       if (selectedCategory !== 'Todas' && cat !== selectedCategory) return false;
       if (!hasQ) return true;
-      return matchesSearchQuery([name, p?.sku, p?.brand, cat, p?.calibre], deferredQuery);
+      const comboText = isComboProduct(p) ? formatComboComponentsSummary(p, prodById) : '';
+      return matchesSearchQuery([name, p?.sku, p?.brand, cat, p?.calibre, comboText], deferredQuery);
     });
-  }, [activeProducts, deferredQuery, selectedCategory, onlyZeroPrice]);
+  }, [activeProducts, deferredQuery, selectedCategory, onlyZeroPrice, prodById]);
 
   // Calculate total units already reserved in cart per productId
   const reservedUnitsByProduct = useMemo(() => {
@@ -370,7 +390,28 @@ export default function PosView({ onGoInventory }) {
     return map;
   }, [cart]);
 
+  // Total component/product units demanded across direct lines + combos in cart
+  const demandedUnitsByProduct = useMemo(() => {
+    const map = {};
+    for (const item of cart) {
+      const mult = item.mode === 'caja' ? Number(item.unidadesPorCaja || 1) : 1;
+      const itemUnits = item.qty * mult;
+      const prod = prodById.get(item.productId);
+      if (isComboProduct(prod)) {
+        for (const ci of prod.comboItems) {
+          if (!ci?.productId) continue;
+          const compQty = Math.max(1, Number(ci.qty || 1));
+          map[ci.productId] = (map[ci.productId] || 0) + itemUnits * compQty;
+        }
+      } else {
+        map[item.productId] = (map[item.productId] || 0) + itemUnits;
+      }
+    }
+    return map;
+  }, [cart, prodById]);
+
   const openInlinePriceEditor = (product) => {
+    if (!canEditPrice) return;
     setPriceDrafts((prev) => ({
       ...prev,
       [product.id]: {
@@ -390,7 +431,7 @@ export default function PosView({ onGoInventory }) {
 
   const handleSaveInlinePrice = async (product) => {
     const draft = priceDrafts[product.id];
-    if (!draft) return;
+    if (!canEditPrice || !draft) return;
     const unitPrice = round2(numVe(draft.unit));
     const unitsPerBox = Math.max(1, Number(product.unidadesPorCaja || 1));
     let boxPrice = round2(numVe(draft.box));
@@ -432,7 +473,7 @@ export default function PosView({ onGoInventory }) {
       return;
     }
 
-    const stockUnits = Number(product.stockUnidades || 0);
+    const stockUnits = computeComboEffectiveStock(product, prodById);
     const chosenPrice = mode === 'caja' ? boxPrice : unitPrice;
     const prodName = product.name || product.nombre || 'Producto';
 
@@ -502,9 +543,27 @@ export default function PosView({ onGoInventory }) {
     () => round2(cart.reduce((acc, item) => acc + item.qty * Number(item.unitPriceUsd || 0), 0)),
     [cart],
   );
-  const discountNum = Math.min(subtotalUsd, Math.max(0, round2(numVe(discountUsd))));
+  const subtotalBs = round2(subtotalUsd * currentRate);
+  const discountBs = discountMode === 'bs'
+    ? Math.min(subtotalBs, Math.max(0, round2(numVe(discountUsd))))
+    : 0;
+  const discountNum = useMemo(() => {
+    if (subtotalUsd <= 0) return 0;
+    if (discountMode === 'pct') {
+      const pct = Math.min(100, Math.max(0, numVe(discountUsd)));
+      return round2(subtotalUsd * (pct / 100));
+    }
+    if (discountMode === 'bs') {
+      return currentRate > 0 ? Math.min(subtotalUsd, round2(discountBs / currentRate)) : 0;
+    }
+    return Math.min(subtotalUsd, Math.max(0, round2(numVe(discountUsd))));
+  }, [subtotalUsd, discountMode, discountUsd, discountBs, currentRate]);
+
+  const roundBsDiscount = subtotalBs > 1 ? round2(subtotalBs % (subtotalBs >= 10 ? 10 : 1)) : 0;
   const totalUsd = round2(Math.max(0, subtotalUsd - discountNum));
-  const totalBs = round2(totalUsd * currentRate);
+  // Un céntimo de dólar puede equivaler a varios bolívares.
+  const totalBs = discountBs > 0 ? round2(subtotalBs - discountBs) : round2(totalUsd * currentRate);
+  const hasDiscount = discountNum > 0 || discountBs > 0;
 
   const receivedNum = Math.max(0, numVe(receivedInput));
   const receivedUsdEquivalent = useMemo(() => {
@@ -587,14 +646,19 @@ export default function PosView({ onGoInventory }) {
     };
   }, [mixtoAmounts, currentRate, reference, totalUsd, selectedPmAccount]);
 
+  const mixedChangeCurrency = changeCurrency ||
+    (numVe(mixtoAmounts.efectivo_bs) > 0 && !(numVe(mixtoAmounts.efectivo_usd) > 0) ? 'BS' : 'USD');
+  const receivedInBs = receivedCurrency === 'BS' && paymentMethod !== 'fiado' && paymentMethod !== 'mixto';
+  const bsOverpayment = receivedInBs ? round2(Math.max(0, receivedNum - totalBs)) : 0;
   const changeUsd = useMemo(() => {
     if (paymentMethod === 'fiado') return 0;
     if (paymentMethod === 'mixto') return mixtoBreakdown.mixtoChangeUsd;
+    if (receivedInBs) return currentRate > 0 ? round2(bsOverpayment / currentRate) : 0;
     if (receivedUsdEquivalent <= 0) return 0;
     return round2(Math.max(0, receivedUsdEquivalent - totalUsd));
-  }, [paymentMethod, mixtoBreakdown.mixtoChangeUsd, receivedUsdEquivalent, totalUsd]);
+  }, [paymentMethod, mixtoBreakdown.mixtoChangeUsd, receivedInBs, bsOverpayment, currentRate, receivedUsdEquivalent, totalUsd]);
 
-  const changeBs = round2(changeUsd * currentRate);
+  const changeBs = receivedInBs ? bsOverpayment : round2(changeUsd * currentRate);
   const cartCount = useMemo(() => cart.reduce((acc, i) => acc + i.qty, 0), [cart]);
 
   const handleQuickCreateCustomer = async (e) => {
@@ -701,6 +765,8 @@ export default function PosView({ onGoInventory }) {
 
   const handleClearCart = () => {
     setCart([]);
+    setDiscountUsd('');
+    setDiscountMode('usd');
     clearPosProof();
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -752,6 +818,7 @@ export default function PosView({ onGoInventory }) {
         customerName: selectedCustomer ? selectedCustomer.name : 'Cliente de contado',
         customerPhone: selectedCustomer ? selectedCustomer.phone || '' : '',
         discountUsd: discountNum,
+        ...(discountBs > 0 ? { discountBs } : {}),
         rateMode: normalizedRateMode,
         customRate: currentRate,
         paymentMethod,
@@ -768,15 +835,18 @@ export default function PosView({ onGoInventory }) {
         receivedUsd: finalReceivedUsd,
         changeUsd,
         changeBs,
+        ...(paymentMethod === 'mixto' && changeUsd > 0 ? { changeCurrency: mixedChangeCurrency } : {}),
         paidUsd: initialPaidUsd,
         notes: saleNote.trim(),
       });
 
       setCart([]);
       setDiscountUsd('');
+      setDiscountMode('usd');
       setPagoMovilAccountId(activePagoMovilAccounts[0]?.id || '');
       setReference('');
       setMixtoAmounts(EMPTY_MIXTO_AMOUNTS);
+      setChangeCurrency('');
       setReceivedInput('');
       setFiadoAbonoUsd('');
       setSaleNote('');
@@ -834,25 +904,50 @@ export default function PosView({ onGoInventory }) {
           ) : (
             cart.map((item, idx) => {
               const lineTotal = round2(item.qty * Number(item.unitPriceUsd || 0));
-              const prodObj = products.find((p) => p.id === item.productId);
-              const registeredStock = Number(prodObj?.stockUnidades ?? item.maxStockUnits ?? 0);
+              const prodObj = prodById.get(item.productId);
+              const isCombo = isComboProduct(prodObj);
+              const comboSummary = isCombo ? formatComboComponentsSummary(prodObj, prodById) : '';
+              const registeredStock = isCombo
+                ? computeComboEffectiveStock(prodObj, prodById)
+                : Number(prodObj?.stockUnidades ?? item.maxStockUnits ?? 0);
               const reservedTotal = reservedUnitsByProduct[item.productId] || 0;
-              const exceedsStock = reservedTotal > registeredStock;
+              const comboComponentOverflow =
+                isCombo &&
+                prodObj.comboItems.some((ci) => {
+                  if (!ci?.productId) return false;
+                  const comp = prodById.get(ci.productId);
+                  const compStock = Math.max(0, Number(comp?.stockUnidades || 0));
+                  return (demandedUnitsByProduct[ci.productId] || 0) > compStock;
+                });
+              const exceedsStock = isCombo
+                ? reservedTotal > registeredStock || comboComponentOverflow
+                : (demandedUnitsByProduct[item.productId] || reservedTotal) > registeredStock;
 
               return (
                 <div key={`${item.productId}-${item.mode}-${idx}`} className="cart-item-row">
                   <div className="cart-item-top">
                     <div style={{ minWidth: 0, flex: 1 }}>
-                      <div style={{ fontWeight: 700, fontSize: 13, lineHeight: 1.25 }}>{item.name}</div>
-                      <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
-                        {item.mode === 'caja'
-                          ? `Caja (x${item.unidadesPorCaja} uds) = ${item.qty * item.unidadesPorCaja} uds`
-                          : 'Venta por unidad'}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <div style={{ fontWeight: 700, fontSize: 13, lineHeight: 1.25 }}>{item.name}</div>
+                        {isCombo && <span className="badge badge-accent combo-badge">Combo</span>}
                       </div>
+                      {isCombo && comboSummary ? (
+                        <div className="combo-components-note">{comboSummary}</div>
+                      ) : (
+                        <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                          {item.mode === 'caja'
+                            ? `Caja (x${item.unidadesPorCaja} uds) = ${item.qty * item.unidadesPorCaja} uds`
+                            : 'Venta por unidad'}
+                        </div>
+                      )}
                       {exceedsStock && (
                         <div className="badge badge-warning" style={{ marginTop: 5, fontSize: 10.5 }}>
                           <AlertTriangle size={11} />
-                          <span>Supera stock registrado ({registeredStock} uds)</span>
+                          <span>
+                            {isCombo
+                              ? `Supera stock de armado (${registeredStock} combos)`
+                              : `Supera stock registrado (${registeredStock} uds)`}
+                          </span>
                         </div>
                       )}
                     </div>
@@ -1067,17 +1162,87 @@ export default function PosView({ onGoInventory }) {
           </div>
 
           <div>
-            <label className="field-label">Descuento ($)</label>
+            <div className="row-between" style={{ marginBottom: 5, gap: 4 }}>
+              <label className="field-label" style={{ margin: 0 }}>
+                Descuento
+              </label>
+              <div className="discount-mode-group" role="group" aria-label="Modo de descuento">
+                {[
+                  { id: 'usd', label: '$' },
+                  { id: 'pct', label: '%' },
+                  { id: 'bs', label: 'Bs' },
+                ].map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`discount-mode-btn ${discountMode === m.id ? 'active' : ''}`}
+                    aria-pressed={discountMode === m.id}
+                    onClick={() => {
+                      if (m.id !== discountMode) setDiscountUsd('');
+                      setDiscountMode(m.id);
+                    }}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
             <input
               type="text"
               inputMode="decimal"
               className="input input-sm mono"
-              placeholder="0.00"
+              placeholder={
+                discountMode === 'pct' ? '0%' : discountMode === 'bs' ? '0.00 Bs' : '0.00'
+              }
               value={discountUsd}
               onChange={(e) => setDiscountUsd(e.target.value)}
             />
           </div>
         </div>
+
+        {subtotalUsd > 0 && (
+          <div className="discount-presets" style={{ marginTop: -2 }}>
+            <button
+              type="button"
+              onClick={() => {
+                setDiscountMode('pct');
+                setDiscountUsd('5');
+              }}
+            >
+              5%
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setDiscountMode('pct');
+                setDiscountUsd('10');
+              }}
+            >
+              10%
+            </button>
+            {roundBsDiscount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDiscountMode('bs');
+                  setDiscountUsd(roundBsDiscount.toFixed(2));
+                }}
+                title={`Descontar ${formatBs(roundBsDiscount)}`}
+              >
+                Redondear Bs
+              </button>
+            )}
+            {hasDiscount && (
+              <button
+                type="button"
+                onClick={() => setDiscountUsd('')}
+                title="Quitar descuento"
+              >
+                Sin desc.
+              </button>
+            )}
+          </div>
+        )}
 
         {(paymentMethod === 'pago_movil' || paymentMethod === 'mixto') &&
           activePagoMovilAccounts.length > 0 && (
@@ -1425,7 +1590,12 @@ export default function PosView({ onGoInventory }) {
                 </div>
               ) : mixtoBreakdown.mixtoChangeUsd > 0 ? (
                 <div className="row-between" style={{ color: 'var(--success)', fontWeight: 700 }}>
-                  <span>Vuelto mixto</span>
+                  <select className="select input-sm" style={{ width: 'auto' }}
+                    aria-label="Moneda del vuelto" value={mixedChangeCurrency}
+                    onChange={(e) => setChangeCurrency(e.target.value)}>
+                    <option value="USD">Vuelto en USD</option>
+                    <option value="BS">Vuelto en Bs</option>
+                  </select>
                   <span className="mono">
                     {formatUsd(mixtoBreakdown.mixtoChangeUsd)} /{' '}
                     {formatBs(round2(mixtoBreakdown.mixtoChangeUsd * currentRate))}
@@ -1494,11 +1664,20 @@ export default function PosView({ onGoInventory }) {
             padding: '10px 12px',
           }}
         >
-          {discountNum > 0 && (
-            <div className="row-between" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-              <span>Subtotal</span>
-              <span className="mono">{formatUsd(subtotalUsd)}</span>
-            </div>
+          {hasDiscount && (
+            <>
+              <div className="row-between" style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
+                <span>Subtotal</span>
+                <span className="mono">{formatUsd(subtotalUsd)}</span>
+              </div>
+              <div className="row-between" style={{ fontSize: 12, color: 'var(--success)', marginBottom: 2 }}>
+                <span>
+                  Descuento
+                  {discountMode === 'pct' && ` (${Math.min(100, Math.max(0, numVe(discountUsd)))}%)`}
+                </span>
+                <span className="mono">-{discountBs > 0 ? formatBs(discountBs) : formatUsd(discountNum)}</span>
+              </div>
+            </>
           )}
           <div className="row-between">
             <span style={{ fontWeight: 700, fontSize: 14 }}>Total a cobrar</span>
@@ -1512,7 +1691,7 @@ export default function PosView({ onGoInventory }) {
               {formatBs(totalBs)}
             </span>
           </div>
-          {changeUsd > 0 && (
+          {(changeUsd > 0 || changeBs > 0) && (
             <div
               className="row-between"
               style={{
@@ -1562,7 +1741,9 @@ export default function PosView({ onGoInventory }) {
             <div>
               <strong>{zeroPriceCount} productos sin precio ($0.00).</strong>{' '}
               <span>
-                Puedes asignarles precio directo en su tarjeta o editar todo el catalogo en tabla.
+                {canEditPrice
+                  ? 'Puedes asignarles precio aquí o editar el catálogo en Inventario.'
+                  : 'Pide al administrador que asigne los precios en Inventario.'}
               </span>
             </div>
           </div>
@@ -1649,16 +1830,18 @@ export default function PosView({ onGoInventory }) {
           ) : (
             <div className="pos-grid">
               {filteredProducts.map((p) => {
-                const stock = Number(p.stockUnidades || 0);
-                const minStock = Number(p.stockMinimo || 5);
-                const unitsPerBox = Math.max(1, Number(p.unidadesPorCaja || 1));
+                const isCombo = isComboProduct(p);
+                const comboSummary = isCombo ? formatComboComponentsSummary(p, prodById) : '';
+                const stock = computeComboEffectiveStock(p, prodById);
+                const minStock = Number(p.stockMinimo ?? 5);
+                const unitsPerBox = isCombo ? 1 : Math.max(1, Number(p.unidadesPorCaja || 1));
                 const fullBoxes = Math.floor(stock / unitsPerBox);
                 const unitPrice = Number(p.precioUnidadUsd || 0);
                 const boxPrice =
                   Number(p.precioCajaUsd || 0) > 0
                     ? Number(p.precioCajaUsd)
                     : round2(unitPrice * unitsPerBox);
-                const draft = priceDrafts[p.id];
+                const draft = canEditPrice && priceDrafts[p.id];
                 const isLow = stock > 0 && stock <= minStock;
                 const isZero = stock <= 0;
                 const reservedCount = reservedUnitsByProduct[p.id] || 0;
@@ -1673,7 +1856,7 @@ export default function PosView({ onGoInventory }) {
                       onClick={() => {
                         if (unitPrice <= 0 && !draft) openInlinePriceEditor(p);
                       }}
-                      style={{ cursor: unitPrice <= 0 ? 'pointer' : 'default' }}
+                      style={{ cursor: canEditPrice && unitPrice <= 0 ? 'pointer' : 'default' }}
                     >
                       {p.foto ? (
                         <img
@@ -1695,18 +1878,30 @@ export default function PosView({ onGoInventory }) {
                       <span
                         className={`product-stock-chip ${isZero ? 'zero' : isLow ? 'low' : ''}`}
                       >
-                        {stock} uds{unitsPerBox > 1 ? ` · ${fullBoxes} cj` : ''}
+                        {isCombo
+                          ? `${stock} combos`
+                          : `${stock} uds${unitsPerBox > 1 ? ` · ${fullBoxes} cj` : ''}`}
                       </span>
                     </div>
 
                     <div className="product-body">
                       <div>
+                        {isCombo && (
+                          <div style={{ marginBottom: 4 }}>
+                            <span className="badge badge-accent combo-badge">Combo</span>
+                          </div>
+                        )}
                         <h3 className="product-title" title={p.name || p.nombre}>
                           {p.name || p.nombre}
                         </h3>
                         {(p.brand || p.sku) && (
                           <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }} className="truncate">
                             {[p.brand, p.sku].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
+                        {isCombo && comboSummary && (
+                          <div className="combo-components-note" title={comboSummary}>
+                            {comboSummary}
                           </div>
                         )}
                       </div>
@@ -1796,6 +1991,7 @@ export default function PosView({ onGoInventory }) {
                               <button
                                 type="button"
                                 className="badge badge-warning"
+                                disabled={!canEditPrice}
                                 style={{ border: '1px solid var(--warning-border)' }}
                                 onClick={() => openInlinePriceEditor(p)}
                               >
@@ -1821,10 +2017,11 @@ export default function PosView({ onGoInventory }) {
                               type="button"
                               className="btn btn-soft-accent btn-sm"
                               style={{ width: '100%' }}
+                              disabled={!canEditPrice}
                               onClick={() => openInlinePriceEditor(p)}
                             >
                               <DollarSign size={14} />
-                              <span>Poner precio</span>
+                              <span>{canEditPrice ? 'Poner precio' : 'Sin precio'}</span>
                             </button>
                           ) : (
                             <div className="stack-sm" style={{ gap: 6 }}>

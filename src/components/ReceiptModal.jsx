@@ -88,6 +88,7 @@ export default function ReceiptModal({ sale, onClose }) {
   const items = Array.isArray(sale.items) ? sale.items : [];
   const totalUsd = Number(sale.totalUsd || 0);
   const discountUsd = Number(sale.discountUsd || 0);
+  const discountBs = Number(sale.discountBs || 0);
   const subtotalUsd = Number(sale.subtotalUsd ?? totalUsd + discountUsd);
   const rateUsed = Number(sale.rateApplied || sale.rate || sale.rateUsed || sale.tasa || 0);
   const totalBs = Number(sale.totalBs || (rateUsed > 0 ? totalUsd * rateUsed : 0));
@@ -337,10 +338,10 @@ export default function ReceiptModal({ sale, onClose }) {
               <span>Subtotal:</span>
               <span>{formatUsd(subtotalUsd)}</span>
             </div>
-            {discountUsd > 0 && (
+            {(discountUsd > 0 || discountBs > 0) && (
               <div className="receipt-row">
                 <span>Descuento:</span>
-                <span>-{formatUsd(discountUsd)}</span>
+                <span>-{discountBs > 0 ? formatBs(discountBs) : formatUsd(discountUsd)}</span>
               </div>
             )}
             <div className="receipt-row" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
@@ -403,7 +404,7 @@ export default function ReceiptModal({ sale, onClose }) {
                 <span>{formatUsd(Number(sale.receivedUsd))}</span>
               </div>
             )}
-            {changeUsd > 0 && (
+            {(changeUsd > 0 || changeBs > 0) && (
               <div className="receipt-row" style={{ fontWeight: 700 }}>
                 <span>Vuelto:</span>
                 <span>

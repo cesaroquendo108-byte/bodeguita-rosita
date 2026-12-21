@@ -14,7 +14,10 @@ import {
 } from 'lucide-react';
 import pb from '../lib/pocketbase.js';
 import { useStore } from '../context/StoreContext.jsx';
-import { formatBs, formatUsd, round2, parseVeNumber } from '../lib/rates.js';
+import { formatBs, formatUsd, round2, parseVeNumber, formatCaracasDateTime } from '../lib/rates.js';
+import AbonoReceipt, { ABONO_METHODS, AbonoHistory } from '../components/AbonoReceipt.jsx';
+import CustomerDirectory from '../components/CustomerDirectory.jsx';
+import { copyCustomerText, whatsAppLink } from '../lib/customerContact.js';
 import { matchesSearchQuery } from '../lib/search.js';
 import { computeFileSha256, verifyPaymentProofClient } from '../lib/paymentProof.js';
 
@@ -63,27 +66,68 @@ function buildOcrPillResult({ ocrRes, dupCheck, expectedBs, detectedRef }) {
   };
 }
 
-const ABONO_METHODS = [
-  { id: 'efectivo_usd', label: 'Efectivo USD' },
-  { id: 'pago_movil', label: 'Pago Movil' },
-  { id: 'efectivo_bs', label: 'Efectivo Bs' },
-  { id: 'zelle', label: 'Zelle' },
-  { id: 'punto', label: 'Punto de Venta' },
-];
+export default function DebtsView() {
+  const { openDebtsByCustomer, activeRate } = useStore();
+  const [directory, setDirectory] = useState(false);
+  const [receipts, setReceipts] = useState([]);
 
-function sanitizePhoneForWa(phone) {
-  const digits = String(phone || '').replace(/\D/g, '');
-  if (!digits) return '';
-  if (digits.startsWith('0') && digits.length === 11) {
-    return `58${digits.slice(1)}`;
-  }
-  if (digits.length === 10 && digits.startsWith('4')) {
-    return `58${digits}`;
-  }
-  return digits;
+  const totals = useMemo(() => {
+    const totalUsd = round2(
+      openDebtsByCustomer.reduce((acc, g) => acc + Number(g.totalDueUsd || 0), 0),
+    );
+    const totalBs = round2(totalUsd * Number(activeRate || 0));
+    return { totalUsd, totalBs };
+  }, [openDebtsByCustomer, activeRate]);
+
+  return (
+    <div className="stack-md">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">Cuentas por Cobrar (Fiados)</h1>
+          <p className="page-subtitle">
+            {openDebtsByCustomer.length} {openDebtsByCustomer.length === 1 ? 'cliente' : 'clientes'} con saldo pendiente · Tasa{' '}
+            <span className="mono">{formatBs(Number(activeRate || 0))}</span>
+          </p>
+        </div>
+
+        <div className="card card-pad" style={{ padding: '10px 14px' }}>
+          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 600 }}>
+            Total por cobrar hoy
+          </div>
+          <div className="row-gap">
+            <span className="mono" style={{ fontSize: 19, fontWeight: 800, color: 'var(--danger)' }}>
+              {formatUsd(totals.totalUsd)}
+            </span>
+            <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
+              ({formatBs(totals.totalBs)})
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <div className="segmented-switch" role="group" aria-label="Cuentas y clientes">
+          <button type="button" className={`segmented-btn${directory ? '' : ' active'}`}
+            aria-pressed={!directory} onClick={() => setDirectory(false)}>
+            Fiados pendientes
+          </button>
+          <button type="button" className={`segmented-btn${directory ? ' active' : ''}`}
+            aria-pressed={directory} onClick={() => setDirectory(true)}>
+            Clientes
+          </button>
+        </div>
+      </div>
+      {directory
+        ? <CustomerDirectory onViewReceipt={setReceipts} />
+        : <PendingDebts onViewReceipt={setReceipts} />}
+      {receipts.length > 0 && (
+        <AbonoReceipt receipts={receipts} onClose={() => setReceipts([])} />
+      )}
+    </div>
+  );
 }
 
-export default function DebtsView() {
+function PendingDebts({ onViewReceipt }) {
   const {
     openDebtsByCustomer = [],
     activeRate = 0,
@@ -97,6 +141,7 @@ export default function DebtsView() {
   const deferredQuery = useDeferredValue(query);
   const [copiedKey, setCopiedKey] = useState(null);
   const [statusMsg, setStatusMsg] = useState('');
+  const [warning, setWarning] = useState('');
 
   // Modal de abono
   const [activeGroup, setActiveGroup] = useState(null);
@@ -166,14 +211,6 @@ export default function DebtsView() {
     });
   }, [openDebtsByCustomer, deferredQuery]);
 
-  const totals = useMemo(() => {
-    const totalUsd = round2(
-      openDebtsByCustomer.reduce((acc, g) => acc + Number(g.totalDueUsd || 0), 0),
-    );
-    const totalBs = round2(totalUsd * Number(activeRate || 0));
-    return { totalUsd, totalBs };
-  }, [openDebtsByCustomer, activeRate]);
-
   const openPaymentModal = (group, specificSaleId = null) => {
     setActiveGroup(group);
     const salesList = Array.isArray(group.sales) ? group.sales : [];
@@ -183,7 +220,7 @@ export default function DebtsView() {
     let suggestedUsd = Number(group.totalDueUsd || 0);
     if (chosenId !== 'all') {
       const found = salesList.find((s) => s.id === chosenId);
-      if (found) suggestedUsd = Number(found.balanceDueUsd || 0);
+      if (found) suggestedUsd = Number(found.balanceDueUsd ?? found.balanceUsd ?? 0);
     }
 
     setAbonoCurrency('USD');
@@ -277,7 +314,7 @@ export default function DebtsView() {
 
   const handleConfirmAbono = async (e) => {
     e.preventDefault();
-    if (!activeGroup) return;
+    if (!activeGroup || submitting) return;
     setModalError('');
 
     const rawAmt = numVe(abonoAmount);
@@ -298,11 +335,24 @@ export default function DebtsView() {
       return;
     }
 
+    const current = openDebtsByCustomer.find((group) => group.customerKey === activeGroup.customerKey);
+    const salesList = (current?.sales || [])
+      .filter((sale) => targetSaleId === 'all' || sale.id === targetSaleId)
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+    const dueUsd = round2(salesList.reduce((sum, sale) =>
+      sum + Number(sale.balanceDueUsd ?? sale.balanceUsd ?? 0), 0));
+    if (usdAmount > dueUsd) {
+      setModalError(`El abono supera el saldo pendiente de ${formatUsd(dueUsd)}.`);
+      return;
+    }
+
+    setStatusMsg('');
+    setWarning('');
     setSubmitting(true);
+    const receipts = [];
+    let remaining = usdAmount;
+    let remainingBs = round2(rawAmt);
     try {
-      const salesList = [...(activeGroup.sales || [])].sort((a, b) =>
-        String(a.createdAt || '').localeCompare(String(b.createdAt || '')),
-      );
       const accountPayload =
         abonoMethod === 'pago_movil' && selectedAbonoAccount
           ? {
@@ -315,98 +365,66 @@ export default function DebtsView() {
           ? { proofHash: abonoProofHash }
           : {};
 
-      if (targetSaleId !== 'all') {
-        await registerDebtPayment(targetSaleId, {
-          amountUsd: usdAmount,
+      for (const sale of salesList) {
+        if (remaining <= 0.009) break;
+        const due = Number(sale.balanceDueUsd ?? sale.balanceUsd ?? 0);
+        if (due <= 0) continue;
+        const amountUsd = round2(Math.min(remaining, due));
+        const amountBs = remaining === amountUsd ? remainingBs : round2(amountUsd * activeRate);
+        const updated = await registerDebtPayment(sale.id, {
+          amountUsd,
+          ...(abonoCurrency === 'BS' ? { amountBs } : {}),
           method: abonoMethod,
           ref: abonoRef.trim(),
-          notes: abonoNotes.trim(),
+          notes: abonoNotes.trim() || (targetSaleId === 'all' ? 'Abono consolidado' : ''),
           ...accountPayload,
           ...proofPayload,
         });
-      } else {
-        let remaining = usdAmount;
-        for (const s of salesList) {
-          if (remaining <= 0.009) break;
-          const due = Number(s.balanceDueUsd || 0);
-          if (due <= 0) continue;
-          const payHere = round2(Math.min(remaining, due));
-          await registerDebtPayment(s.id, {
-            amountUsd: payHere,
-            method: abonoMethod,
-            ref: abonoRef.trim(),
-            notes: abonoNotes.trim() || 'Abono consolidado',
-            ...accountPayload,
-            ...proofPayload,
-          });
-          remaining = round2(remaining - payHere);
-        }
+        const payment = updated?.payments?.at(-1);
+        if (!payment) throw new Error('La nota cambió. Vuelve a consultar el saldo.');
+        receipts.push({ sale: updated, payment });
+        remaining = round2(remaining - payment.amountUsd);
+        if (abonoCurrency === 'BS') remainingBs = round2(remainingBs - payment.amountBs);
       }
-
-      setStatusMsg(
-        `Abono de ${formatUsd(usdAmount)} registrado para ${activeGroup.customerName}.`,
-      );
-      closePaymentModal();
+      setStatusMsg(`Abono de ${formatUsd(usdAmount - remaining)} registrado para ${activeGroup.customerName}.`);
     } catch (err) {
-      setModalError(String(err?.message || 'No se pudo registrar el abono.'));
+      if (receipts.length) {
+        setWarning(`Solo se aplicaron ${formatUsd(usdAmount - remaining)}. Revisa las notas pendientes.`);
+      } else {
+        setModalError(String(err?.message || 'No se pudo registrar el abono.'));
+      }
     } finally {
       setSubmitting(false);
+      if (receipts.length) {
+        closePaymentModal();
+        onViewReceipt(receipts);
+      }
     }
   };
 
   const handleCopyReminder = async (group) => {
-    const text = buildDebtReminderText ? buildDebtReminderText(group) : '';
+    const text = buildDebtReminderText(group);
     if (!text) return;
     try {
-      await navigator.clipboard.writeText(text);
+      await copyCustomerText(text);
+      setWarning('');
+      setCopiedKey(group.customerKey);
+      setTimeout(() => {
+        setCopiedKey((curr) => (curr === group.customerKey ? null : curr));
+      }, 2000);
     } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
+      setWarning('No se pudo copiar el texto. Revisa los permisos del portapapeles.');
     }
-    setCopiedKey(group.customerKey);
-    setTimeout(() => {
-      setCopiedKey((curr) => (curr === group.customerKey ? null : curr));
-    }, 2000);
   };
 
   const handleWhatsApp = (group) => {
-    const text = buildDebtReminderText ? buildDebtReminderText(group) : '';
-    const waPhone = sanitizePhoneForWa(group.customerPhone);
-    const encoded = encodeURIComponent(text);
-    const url = waPhone ? `https://wa.me/${waPhone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+    const url = whatsAppLink(group.customerPhone, buildDebtReminderText(group));
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   return (
     <div className="stack-md">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Cuentas por Cobrar (Fiados)</h1>
-          <p className="page-subtitle">
-            {openDebtsByCustomer.length} clientes con saldo pendiente · Actualizado a tasa{' '}
-            <span className="mono">{formatBs(Number(activeRate || 0))}</span>
-          </p>
-        </div>
-
-        <div className="card card-pad" style={{ padding: '10px 14px' }}>
-          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', fontWeight: 600 }}>
-            Total por cobrar hoy
-          </div>
-          <div className="row-gap">
-            <span className="mono" style={{ fontSize: 19, fontWeight: 800, color: 'var(--danger)' }}>
-              {formatUsd(totals.totalUsd)}
-            </span>
-            <span className="mono" style={{ fontSize: 12.5, color: 'var(--ink-secondary)' }}>
-              ({formatBs(totals.totalBs)})
-            </span>
-          </div>
-        </div>
-      </div>
-
+      {warning && <div role="alert" className="alert alert-warning">{warning}</div>}
       {statusMsg && (
         <div className="alert alert-success">
           <div className="alert-content">
@@ -424,7 +442,7 @@ export default function DebtsView() {
         <input
           type="text"
           className="input"
-          placeholder="Buscar cliente, telefono o folio..."
+          placeholder="Buscar cliente, teléfono o folio..."
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -446,10 +464,10 @@ export default function DebtsView() {
           <div style={{ fontWeight: 600, color: 'var(--ink)' }}>
             {openDebtsByCustomer.length === 0
               ? 'No hay fiados pendientes'
-              : 'Sin coincidencias para esa busqueda'}
+              : 'Sin coincidencias para esa búsqueda'}
           </div>
           <div style={{ fontSize: 13 }}>
-            Las ventas registradas con metodo Fiado aparecen aqui hasta quedar pagadas.
+            Las ventas a crédito aparecen aquí hasta que se paguen.
           </div>
         </div>
       ) : (
@@ -460,7 +478,8 @@ export default function DebtsView() {
             const isCopied = copiedKey === grp.customerKey;
 
             return (
-              <article key={grp.customerKey} className="card card-pad stack-md">
+              <article key={grp.customerKey} className="card card-pad stack-md"
+                style={{ minWidth: 0, overflowWrap: 'anywhere' }}>
                 <div className="row-between" style={{ alignItems: 'flex-start' }}>
                   <div>
                     <h3 style={{ margin: 0, fontSize: 16, fontWeight: 700 }}>
@@ -483,7 +502,7 @@ export default function DebtsView() {
                       </div>
                     ) : (
                       <div style={{ fontSize: 12, color: 'var(--ink-muted)', marginTop: 3 }}>
-                        Sin telefono registrado
+                        Sin teléfono registrado
                       </div>
                     )}
                   </div>
@@ -509,49 +528,45 @@ export default function DebtsView() {
                   className="stack-sm"
                 >
                   {salesList.map((s) => {
-                    const dateStr = (() => {
-                      try {
-                        return new Date(s.createdAt).toLocaleDateString('es-VE');
-                      } catch {
-                        return '-';
-                      }
-                    })();
-
+                    const dateStr = formatCaracasDateTime(s.createdAt).split(',')[0];
                     return (
                       <div
                         key={s.id}
-                        className="row-between"
+                        className="stack-sm"
                         style={{
                           padding: '6px 0',
                           borderBottom: '1px solid var(--border)',
                           fontSize: 12.5,
                         }}
                       >
-                        <div>
-                          <div style={{ fontWeight: 700 }} className="mono">
-                            {s.folio || s.id}
+                        <div className="row-between">
+                          <div>
+                            <div style={{ fontWeight: 700 }} className="mono">
+                              {s.folio || s.id}
+                            </div>
+                            <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', gap: 4 }}>
+                              <Clock size={11} />
+                              <span>
+                                {dateStr} · Total {formatUsd(Number(s.totalUsd || 0))} · Abonado{' '}
+                                {formatUsd(Number(s.paidUsd || 0))}
+                              </span>
+                            </div>
                           </div>
-                          <div style={{ fontSize: 11.5, color: 'var(--ink-muted)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                            <Clock size={11} />
-                            <span>
-                              {dateStr} · Total {formatUsd(Number(s.totalUsd || 0))} · Abonado{' '}
-                              {formatUsd(Number(s.paidUsd || 0))}
-                            </span>
-                          </div>
-                        </div>
 
-                        <div className="row-gap">
-                          <span className="mono" style={{ fontWeight: 700, color: 'var(--danger)' }}>
-                            {formatUsd(Number(s.balanceDueUsd || 0))}
-                          </span>
-                          <button
-                            type="button"
-                            className="btn btn-outline btn-xs"
-                            onClick={() => openPaymentModal(grp, s.id)}
-                          >
-                            Abonar
-                          </button>
+                          <div className="row-gap">
+                            <span className="mono" style={{ fontWeight: 700, color: 'var(--danger)' }}>
+                              {formatUsd(Number(s.balanceDueUsd ?? s.balanceUsd ?? 0))}
+                            </span>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-xs"
+                              onClick={() => openPaymentModal(grp, s.id)}
+                            >
+                              Abonar
+                            </button>
+                          </div>
                         </div>
+                        <AbonoHistory sale={s} onView={onViewReceipt} />
                       </div>
                     );
                   })}
@@ -650,7 +665,7 @@ export default function DebtsView() {
                         setAbonoAmount(String(round2(activeGroup.totalDueUsd)));
                       } else {
                         const found = (activeGroup.sales || []).find((s) => s.id === nextId);
-                        if (found) setAbonoAmount(String(round2(found.balanceDueUsd)));
+                        if (found) setAbonoAmount(String(round2(found.balanceDueUsd ?? found.balanceUsd ?? 0)));
                       }
                       setAbonoCurrency('USD');
                     }}
@@ -660,7 +675,7 @@ export default function DebtsView() {
                     </option>
                     {(activeGroup.sales || []).map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.folio || s.id} - Saldo {formatUsd(Number(s.balanceDueUsd || 0))}
+                        {s.folio || s.id} - Saldo {formatUsd(Number(s.balanceDueUsd ?? s.balanceUsd ?? 0))}
                       </option>
                     ))}
                   </select>

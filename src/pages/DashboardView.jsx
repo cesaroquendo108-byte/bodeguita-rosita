@@ -24,8 +24,10 @@ import {
   Users,
   Wallet,
 } from 'lucide-react';
+import { CashClosingHistory, CashClosingModal } from '../components/CashClosing.jsx';
 import { useStore } from '../context/StoreContext.jsx';
 import { currentCaracasDate, formatBs, formatUsd, round2 } from '../lib/rates.js';
+import { computeComboEffectiveStock } from '../lib/combos.js';
 import { exportSalesExcel } from '../lib/exportExcel.js';
 import { renderDailyClosePngBlob, shareOrDownloadPng } from '../lib/receiptCanvas.js';
 import { can, ACTIONS } from '../lib/permissions.js';
@@ -99,6 +101,8 @@ export default function DashboardView({ onGoTab }) {
     isDemo = false,
   } = useStore();
 
+  const canClose = can(role, ACTIONS.CASH_CLOSE, { isDemo });
+  const [closingOpen, setClosingOpen] = useState(false);
   const canExportExcel = can(role, ACTIONS.EXPORT_EXCEL, { isDemo });
 
   const [period, setPeriod] = useState('hoy');
@@ -193,13 +197,13 @@ export default function DashboardView({ onGoTab }) {
     : [];
 
   // Alertas de inventario
-  const lowStockItems = useMemo(
-    () =>
-      activeProducts
-        .filter((p) => Number(p.stockUnidades || 0) <= Number(p.stockMinimo || 5))
-        .sort((a, b) => Number(a.stockUnidades || 0) - Number(b.stockUnidades || 0)),
-    [activeProducts],
-  );
+  const lowStockItems = useMemo(() => {
+    const byId = new Map(activeProducts.map((p) => [p.id, p]));
+    return activeProducts
+      .map((p) => p.isCombo ? { ...p, stockUnidades: computeComboEffectiveStock(p, byId) } : p)
+      .filter((p) => Number(p.stockUnidades || 0) <= Number(p.stockMinimo ?? 5))
+      .sort((a, b) => Number(a.stockUnidades || 0) - Number(b.stockUnidades || 0));
+  }, [activeProducts]);
 
   const zeroPriceItems = useMemo(
     () => activeProducts.filter((p) => Number(p.precioUnidadUsd || 0) <= 0),
@@ -411,6 +415,11 @@ export default function DashboardView({ onGoTab }) {
           </div>
 
           <div className="dashboard-actions">
+            {canClose && (
+              <button type="button" className="btn btn-primary btn-sm" onClick={() => setClosingOpen(true)}>
+                <Wallet size={15} /> Cerrar caja
+              </button>
+            )}
             <button
               type="button"
               className={`btn btn-sm ${copied ? 'btn-success' : 'btn-outline'}`}
@@ -946,6 +955,9 @@ export default function DashboardView({ onGoTab }) {
         </div>
       </div>
 
+      {canClose && <CashClosingHistory />}
+      {canClose && closingOpen && <CashClosingModal onClose={() => setClosingOpen(false)} />}
+
       {/* Productos (Rentabilidad y Rotacion) */}
       <div className="dashboard-section-head">
         <h2 className="dashboard-section-title">
@@ -1299,7 +1311,7 @@ export default function DashboardView({ onGoTab }) {
                       Number(p.stockUnidades || 0) <= 0 ? 'badge-danger' : 'badge-warning'
                     }`}
                   >
-                    {Number(p.stockUnidades || 0)} uds
+                    {Number(p.stockUnidades || 0)} {p.isCombo ? 'combos' : 'uds'}
                   </span>
                 </div>
               ))}

@@ -119,7 +119,7 @@ export const INITIAL_CATALOG = [
     notasEmpaque:
       'Dato impreso en caja: 20 UNIDADES (RIF J-29571226-0). Conteo visual en foto: 1 caja visible (20 unidades).',
     textoVisible:
-      'PRIMIUM CRACKER; Pirotecnica Primium ®; RIF:J-29571226-0; WWW.PIROTECNICAPRIMIUM.COM; PP-R4026; 20 UNIDADES; (Impreso en la ilustración del petardo: PPR4026, PRIMIUM CRACKER, Pirotecnica Primium)',
+      'PRIMIUM CRACKER; Pirotecnica Primium (R); RIF:J-29571226-0; WWW.PIROTECNICAPRIMIUM.COM; PP-R4026; 20 UNIDADES; (Impreso en la ilustración del petardo: PPR4026, PRIMIUM CRACKER, Pirotecnica Primium)',
     confianza: 'alta',
   }),
   createCatalogItem({
