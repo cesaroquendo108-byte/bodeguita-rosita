@@ -35,8 +35,7 @@ import { comboTotals } from '../lib/combos.js';
 import { buildCashClosing } from '../lib/cashClosing.js';
 import { can, ACTIONS } from '../lib/permissions.js';
 import {
-  fetchBcvRate,
-  fetchParaleloRef,
+  fetchUnifiedRates,
   round2,
   formatUsd,
   formatBs,
@@ -96,10 +95,12 @@ export const DEFAULT_SETTINGS = {
   pagoMovilTelefono: '04122667936',
   pagoMovilCedula: '11165218',
   pagoMovilAccounts: DEFAULT_PAGO_MOVIL_ACCOUNTS,
-  rateBcv: 940.77,
-  rateParalelo: 1076.04,
+  rateBcv: 947.4028,
+  rateParalelo: 1097.76,
+  rateEur: 0,
   defaultRateMode: 'bcv',
   rateUpdatedAt: '',
+  rateSource: '',
   whatsappFooter: 'Gracias por su compra.',
 };
 
@@ -192,8 +193,10 @@ export function normalizeSettings(raw) {
     pagoMovilCedula: String(primaryPm.cedula || merged.pagoMovilCedula || '').trim(),
     rateBcv: posNum(merged.rateBcv, DEFAULT_SETTINGS.rateBcv),
     rateParalelo: posNum(merged.rateParalelo, DEFAULT_SETTINGS.rateParalelo),
+    rateEur: posNum(merged.rateEur, DEFAULT_SETTINGS.rateEur),
     defaultRateMode: merged.defaultRateMode === 'paralelo' ? 'paralelo' : 'bcv',
     rateUpdatedAt: String(merged.rateUpdatedAt || '').trim(),
+    rateSource: String(merged.rateSource || '').trim(),
     whatsappFooter,
   };
 }
@@ -1748,8 +1751,15 @@ function withFetchedRates(settings, rates) {
   if (rates.rateParalelo > 0 && rates.rateParalelo !== settings.rateParalelo) {
     patch.rateParalelo = rates.rateParalelo;
   }
-  if (!Object.keys(patch).length && (settings.rateUpdatedAt || !rates.updatedAt)) return settings;
-  return { ...settings, ...patch, rateUpdatedAt: rates.updatedAt };
+  if (rates.rateEur > 0 && rates.rateEur !== settings.rateEur) {
+    patch.rateEur = rates.rateEur;
+  }
+  if (rates.source && rates.source !== settings.rateSource) {
+    patch.rateSource = rates.source;
+  }
+  const hasDateUpdate = Boolean(rates.updatedAt && rates.updatedAt !== settings.rateUpdatedAt);
+  if (!Object.keys(patch).length && !hasDateUpdate) return settings;
+  return { ...settings, ...patch, rateUpdatedAt: rates.updatedAt || settings.rateUpdatedAt };
 }
 
 function useDatasetSync({
@@ -2517,28 +2527,37 @@ export function StoreProvider({ children }) {
   useDatasetSync({ name: 'closings', value: closings, ...syncCommon });
   useDatasetSync({ name: 'settings', value: settings, ...syncCommon });
 
-  // ---- Actualizacion automatica de tasa BCV/Paralelo y refresco inteligente ----
+  // ---- Actualizacion automatica de tasas BCV/EUR/Paralelo (API Finve) y refresco inteligente ----
   const refreshBcvRate = useCallback(async () => {
-    const [bcv, paralelo] = await Promise.allSettled([fetchBcvRate(), fetchParaleloRef()]);
-    const freshRate = (res) =>
-      res.status === 'fulfilled' && !res.value?.fromCache ? extractRateValue(res.value) : 0;
-    const rateBcv = freshRate(bcv);
-    const rateParalelo = freshRate(paralelo);
-    if (rateBcv || rateParalelo) {
-      const rates = {
-        rateBcv,
-        rateParalelo,
-        updatedAt: extractRateDate(rateBcv ? bcv.value : paralelo.value),
-      };
-      latestFetchedRatesRef.current = rates;
-      const next = withFetchedRates(settingsRef.current, rates);
-      if (next !== settingsRef.current) commitSettings(next);
+    try {
+      const unified = await fetchUnifiedRates();
+      if (unified && !unified.fromCache) {
+        const rateBcv = posNum(unified.rate, 0);
+        const rateParalelo = posNum(unified.paraleloRate, 0);
+        const rateEur = posNum(unified.eurRate, 0);
+        if (rateBcv || rateParalelo || rateEur) {
+          const rates = {
+            rateBcv,
+            rateParalelo,
+            rateEur,
+            source: String(unified.source || '').trim(),
+            updatedAt: extractRateDate(unified),
+          };
+          latestFetchedRatesRef.current = rates;
+          const next = withFetchedRates(settingsRef.current, rates);
+          if (next !== settingsRef.current) commitSettings(next);
+        }
+      }
+    } catch {
+      /* mantener ultimas tasas validas guardadas si no hay red */
     }
     const current = settingsRef.current;
     return {
       rateBcv: current.rateBcv,
       rateParalelo: current.rateParalelo,
+      rateEur: current.rateEur || 0,
       rateUpdatedAt: current.rateUpdatedAt,
+      rateSource: current.rateSource || '',
     };
   }, [commitSettings]);
 
@@ -2589,9 +2608,16 @@ export function StoreProvider({ children }) {
     document.addEventListener('visibilitychange', handleVisibility);
     window.addEventListener('online', handleOnlineRefresh);
 
+    const rateIntervalId = window.setInterval(() => {
+      if (document.visibilityState && document.visibilityState !== 'visible') return;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+      syncRatesInBackground().catch(() => {});
+    }, 15 * 60 * 1000);
+
     return () => {
       document.removeEventListener('visibilitychange', handleVisibility);
       window.removeEventListener('online', handleOnlineRefresh);
+      window.clearInterval(rateIntervalId);
     };
   }, [isDemo, hasCloudAccess, hydrateFromCloud, syncRatesInBackground]);
 

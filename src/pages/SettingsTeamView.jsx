@@ -50,8 +50,8 @@ export default function SettingsTeamView() {
   const [phone, setPhone] = useState(settings.phone || '');
   const [address, setAddress] = useState(settings.address || '');
   const [whatsappFooter, setWhatsappFooter] = useState(settings.whatsappFooter || '');
-  const [rateBcv, setRateBcv] = useState(String(settings.rateBcv || 940.77));
-  const [rateParalelo, setRateParalelo] = useState(String(settings.rateParalelo || 1076.04));
+  const [rateBcv, setRateBcv] = useState(String(settings.rateBcv || 947.4028));
+  const [rateParalelo, setRateParalelo] = useState(String(settings.rateParalelo || 1097.76));
   const [defaultRateMode, setDefaultRateMode] = useState(settings.defaultRateMode || rateMode || 'bcv');
   const [pagoMovilAccounts, setPagoMovilAccounts] = useState(() =>
     Array.isArray(settings.pagoMovilAccounts) ? settings.pagoMovilAccounts : [],
@@ -78,8 +78,8 @@ export default function SettingsTeamView() {
     setPhone(settings.phone || '');
     setAddress(settings.address || '');
     setWhatsappFooter(settings.whatsappFooter || '');
-    setRateBcv(String(settings.rateBcv ?? 940.77));
-    setRateParalelo(String(settings.rateParalelo ?? 1076.04));
+    setRateBcv(String(settings.rateBcv ?? 947.4028));
+    setRateParalelo(String(settings.rateParalelo ?? 1097.76));
     setDefaultRateMode(settings.defaultRateMode || 'bcv');
     setPagoMovilAccounts(
       Array.isArray(settings.pagoMovilAccounts) ? settings.pagoMovilAccounts : [],
@@ -492,7 +492,7 @@ export default function SettingsTeamView() {
         <div className="row-between">
           <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
             {settings.rateUpdatedAt
-              ? `Ultima referencia de tasa: ${String(settings.rateUpdatedAt).slice(0, 19).replace('T', ' ')}`
+              ? `Ultima referencia de tasa${settings.rateSource ? ` (${settings.rateSource})` : ''}: ${String(settings.rateUpdatedAt).slice(0, 19).replace('T', ' ')}`
               : 'Sin fecha de actualizacion automatica'}
           </div>
           <button

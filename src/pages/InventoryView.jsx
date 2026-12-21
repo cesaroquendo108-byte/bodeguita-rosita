@@ -16,6 +16,7 @@ import {
   DollarSign,
   Lock,
   History,
+  RefreshCw,
 } from 'lucide-react';
 import ComboBuilder from '../components/ComboBuilder.jsx';
 import KardexModal from '../components/KardexModal.jsx';
@@ -105,6 +106,8 @@ export default function InventoryView() {
     categories: storeCategories = [],
     settings = {},
     activeRate = 0,
+    rateMode = 'bcv',
+    refreshBcvRate,
     role,
     isDemo,
     addProduct,
@@ -139,6 +142,7 @@ export default function InventoryView() {
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [formError, setFormError] = useState('');
   const [exporting, setExporting] = useState(false);
+  const [refreshingRates, setRefreshingRates] = useState(false);
 
   // Stock adjustment modal
   const [stockModalProduct, setStockModalProduct] = useState(null);
@@ -297,6 +301,17 @@ export default function InventoryView() {
 
     // Una venta en otro teléfono puede haber cambiado el stock mientras se editaba la ficha.
     const stockUnidades = Math.max(0, Math.round(numVe(form.stockUnidades)));
+    const nextUnitsPerBox = form.isCombo ? 1 : Math.max(1, Math.round(numVe(form.unidadesPorCaja || 1)));
+    const nextBoxCost = round2(Math.max(0, numVe(form.costoCajaUsd)));
+    const existingEditing = editingId ? productsById.get(editingId) : null;
+    const costPatch = canViewCost
+      ? {
+          costoCajaUsd: nextBoxCost,
+          ...(existingEditing && nextBoxCost !== round2(Number(existingEditing.costoCajaUsd || 0))
+            ? { costoUnidadUsd: nextBoxCost > 0 ? round2(nextBoxCost / nextUnitsPerBox) : 0 }
+            : {}),
+        }
+      : {};
     const payload = {
       name: form.name.trim(),
       nombre: form.name.trim(),
@@ -305,10 +320,10 @@ export default function InventoryView() {
       category: form.category || 'Otro',
       categoria: form.category || 'Otro',
       cantidadCajaTexto: form.cantidadCajaTexto.trim(),
-      unidadesPorCaja: form.isCombo ? 1 : Math.max(1, Math.round(numVe(form.unidadesPorCaja || 1))),
+      unidadesPorCaja: nextUnitsPerBox,
       tirosPorUnidad: form.tirosPorUnidad === '' ? null : numVe(form.tirosPorUnidad),
       calibre: form.calibre.trim(),
-      ...(canViewCost ? { costoCajaUsd: round2(Math.max(0, numVe(form.costoCajaUsd))) } : {}),
+      ...costPatch,
       ...(canEditPrice
         ? {
             precioUnidadUsd: round2(Math.max(0, numVe(form.precioUnidadUsd))),
@@ -355,9 +370,17 @@ export default function InventoryView() {
     const draft = tableDrafts[product.id];
     if (!draft) return;
 
+    const unitsPerBox = Math.max(1, Number(product.unidadesPorCaja || 1));
+    const nextBoxCost = round2(Math.max(0, numVe(draft.costoCajaUsd)));
+    const costChanged = canViewCost && nextBoxCost !== round2(Number(product.costoCajaUsd || 0));
     const patch = {
       ...(canViewCost
-        ? { costoCajaUsd: round2(Math.max(0, numVe(draft.costoCajaUsd))) }
+        ? {
+            costoCajaUsd: nextBoxCost,
+            ...(costChanged
+              ? { costoUnidadUsd: nextBoxCost > 0 ? round2(nextBoxCost / unitsPerBox) : 0 }
+              : {}),
+          }
         : {}),
       ...(canEditPrice
         ? {
@@ -446,7 +469,8 @@ export default function InventoryView() {
     try {
       await exportCatalogExcel(activeProducts, {
         ...settings,
-        bcvRate: activeRate || settings?.rateBcv,
+        rateBcv: activeRate || settings?.rateBcv,
+        activeRate,
       });
     } catch (err) {
       setStatusBanner(String(err?.message || 'No se pudo exportar el catalogo a Excel.'));
@@ -454,6 +478,24 @@ export default function InventoryView() {
       setExporting(false);
     }
   };
+
+  const handleRefreshRates = async () => {
+    if (typeof refreshBcvRate !== 'function' || refreshingRates) return;
+    setRefreshingRates(true);
+    try {
+      const res = await refreshBcvRate();
+      setStatusBanner(
+        `Tasas actualizadas (API Finve): BCV ${formatBs(Number(res?.rateBcv || 0))} · Paralelo ${formatBs(Number(res?.rateParalelo || 0))}`,
+      );
+    } catch (err) {
+      setStatusBanner(String(err?.message || 'No se pudieron actualizar las tasas desde API Finve.'));
+    } finally {
+      setRefreshingRates(false);
+    }
+  };
+
+  const editingProduct = editingId ? productsById.get(editingId) : null;
+  const activeRateLabel = String(rateMode || 'bcv').toLowerCase() === 'paralelo' ? 'Paralelo' : 'BCV';
 
   return (
     <div className="stack-md">
@@ -502,6 +544,17 @@ export default function InventoryView() {
           >
             <History size={14} />
             <span>Movimientos ({movements.length})</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-outline btn-sm"
+            onClick={handleRefreshRates}
+            disabled={refreshingRates}
+            title="Actualizar BCV, EUR y Paralelo desde API Finve"
+          >
+            <RefreshCw size={14} className={refreshingRates ? 'spin' : undefined} />
+            <span>{refreshingRates ? 'Actualizando...' : `${activeRateLabel}: ${formatBs(activeRate)}`}</span>
           </button>
 
           {canExportExcel && (
@@ -702,6 +755,9 @@ export default function InventoryView() {
                                 }))
                               }
                             />
+                            <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                              {formatBs(numVe(draft.costoCajaUsd) * activeRate)}
+                            </div>
                           </div>
                         )}
                         <div>
@@ -720,6 +776,9 @@ export default function InventoryView() {
                               }))
                             }
                           />
+                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                            {formatBs(numVe(draft.precioUnidadUsd) * activeRate)}
+                          </div>
                         </div>
                         <div>
                           <label className="mobile-inline-field-label">Precio Caja $</label>
@@ -737,6 +796,9 @@ export default function InventoryView() {
                               }))
                             }
                           />
+                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                            {formatBs(numVe(draft.precioCajaUsd) * activeRate)}
+                          </div>
                         </div>
                         <div>
                           <label className="mobile-inline-field-label">Stock (uds)</label>
@@ -811,14 +873,32 @@ export default function InventoryView() {
                         </div>
                         <div className="mono" style={{ fontWeight: 700 }}>
                           {unitsPerBox > 1
-                            ? formatUsd(boxPrice)
+                            ? formatUsd(boxPrice > 0 ? boxPrice : round2(unitPrice * unitsPerBox))
                             : canViewCost
                               ? formatUsd(unitCost)
                               : 'Unitario'}
                         </div>
-                        {canViewCost && !p.isCombo && (
+                        {unitsPerBox > 1 && (boxPrice > 0 || unitPrice > 0) && (
                           <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
-                            Costo cj: {formatUsd(Number(p.costoCajaUsd || 0))}
+                            {formatBs((boxPrice > 0 ? boxPrice : round2(unitPrice * unitsPerBox)) * activeRate)}
+                          </div>
+                        )}
+                        {unitsPerBox <= 1 && canViewCost && unitCost > 0 && (
+                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                            {formatBs(unitCost * activeRate)}
+                          </div>
+                        )}
+                        {canViewCost && !p.isCombo && Number(p.costoCajaUsd || 0) > 0 && (
+                          <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)' }}>
+                            Costo cj: {formatUsd(Number(p.costoCajaUsd || 0))} ({formatBs(Number(p.costoCajaUsd || 0) * activeRate)})
+                          </div>
+                        )}
+                        {canViewCost && !p.isCombo && Number(p.costoCajaUsd || 0) <= 0 && p.costoFacturaRef && (
+                          <div
+                            style={{ fontSize: 10.5, color: 'var(--warning)', fontWeight: 600 }}
+                            title={p.costoFacturaRef}
+                          >
+                            Ref. fact. (conf. pack)
                           </div>
                         )}
                       </div>
@@ -981,6 +1061,13 @@ export default function InventoryView() {
                           onBlur={() => commitTableRow(p)}
                           onKeyDown={(e) => e.key === 'Enter' && commitTableRow(p)}
                         />
+                        <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                          {numVe(draft.costoCajaUsd) > 0
+                            ? formatBs(numVe(draft.costoCajaUsd) * activeRate)
+                            : p.costoFacturaRef
+                              ? 'Ref. fact.'
+                              : formatBs(0)}
+                        </div>
                       </td>
                     )}
 
@@ -1006,6 +1093,9 @@ export default function InventoryView() {
                         onBlur={() => canEditPrice && commitTableRow(p)}
                         onKeyDown={(e) => e.key === 'Enter' && canEditPrice && commitTableRow(p)}
                       />
+                      <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                        {formatBs(numVe(draft.precioUnidadUsd) * activeRate)}
+                      </div>
                     </td>
 
                     <td>
@@ -1026,6 +1116,9 @@ export default function InventoryView() {
                         onBlur={() => canEditPrice && commitTableRow(p)}
                         onKeyDown={(e) => e.key === 'Enter' && canEditPrice && commitTableRow(p)}
                       />
+                      <div className="mono" style={{ fontSize: 10.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                        {formatBs(numVe(draft.precioCajaUsd) * activeRate)}
+                      </div>
                     </td>
 
                     <td>
@@ -1296,6 +1389,9 @@ export default function InventoryView() {
                       value={form.costoCajaUsd}
                       onChange={(e) => setForm({ ...form, costoCajaUsd: e.target.value })}
                     />
+                    <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }}>
+                      Equivalente {activeRateLabel}: {formatBs(numVe(form.costoCajaUsd) * activeRate)}
+                    </div>
                   </div>
                 )}
                 <div>
@@ -1309,6 +1405,9 @@ export default function InventoryView() {
                     value={form.precioUnidadUsd}
                     onChange={(e) => setForm({ ...form, precioUnidadUsd: e.target.value })}
                   />
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }}>
+                    Equivalente {activeRateLabel}: {formatBs(numVe(form.precioUnidadUsd) * activeRate)}
+                  </div>
                 </div>
                 <div>
                   <label className="field-label">Precio venta caja (USD)</label>
@@ -1321,8 +1420,19 @@ export default function InventoryView() {
                     value={form.isCombo ? 0 : form.precioCajaUsd}
                     onChange={(e) => setForm({ ...form, precioCajaUsd: e.target.value })}
                   />
+                  <div className="mono" style={{ fontSize: 11, color: 'var(--ink-muted)', marginTop: 3 }}>
+                    Equivalente {activeRateLabel}: {formatBs(numVe(form.isCombo ? 0 : form.precioCajaUsd) * activeRate)}
+                  </div>
                 </div>
               </div>
+
+              {canViewCost && editingProduct?.costoFacturaRef && (
+                <div className="alert alert-info" style={{ padding: '8px 12px', fontSize: 12 }}>
+                  <div className="alert-content">
+                    <span>Referencia factura USD: {editingProduct.costoFacturaRef}</span>
+                  </div>
+                </div>
+              )}
 
               <div className="form-grid-2">
                 <div>

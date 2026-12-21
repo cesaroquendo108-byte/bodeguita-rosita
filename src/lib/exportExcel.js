@@ -39,7 +39,13 @@ function formatDateCell(val) {
 
 function resolveRate(settings) {
   const rate = Number(
-    settings?.rateBcv ?? settings?.bcvRate ?? settings?.rate ?? settings?.tasaBcv ?? settings?.exchangeRate ?? 0,
+    settings?.activeRate ??
+      settings?.rateBcv ??
+      settings?.bcvRate ??
+      settings?.rate ??
+      settings?.tasaBcv ??
+      settings?.exchangeRate ??
+      0,
   );
   return Number.isFinite(rate) && rate > 0 ? rate : 0;
 }
@@ -102,14 +108,18 @@ export async function exportCatalogExcel(products = [], settings = {}) {
     'Stock Mínimo',
     'Estado Stock',
     'Costo Caja ($)',
+    'Costo Caja (Bs.)',
     'Costo Unit. ($)',
+    'Costo Unit. (Bs.)',
     'Precio Unit. ($)',
     'Precio Unit. (Bs.)',
     'Precio Caja ($)',
     'Precio Caja (Bs.)',
     'Valor Costo ($)',
+    'Valor Costo (Bs.)',
     'Valor Venta ($)',
     'Valor Venta (Bs.)',
+    'Ref. Factura USD',
     'Confianza',
     'Activo',
     'Notas Empaque',
@@ -123,7 +133,8 @@ export async function exportCatalogExcel(products = [], settings = {}) {
     const stockUnidades = Number(p?.stockUnidades) || 0;
     const stockMinimo = Number(p?.stockMinimo) || 0;
     const costoCajaUsd = round2(p?.costoCajaUsd);
-    const costoUnitUsd = round2(costoCajaUsd / unidadesPorCaja);
+    const explicitUnitCost = Number(p?.costoUnidadUsd || 0);
+    const costoUnitUsd = explicitUnitCost > 0 ? round2(explicitUnitCost) : round2(costoCajaUsd / unidadesPorCaja);
     const precioUnidadUsd = round2(p?.precioUnidadUsd);
     const precioCajaUsd = round2(p?.precioCajaUsd);
     const precioRefUnit = precioUnidadUsd > 0 ? precioUnidadUsd : round2(precioCajaUsd / unidadesPorCaja);
@@ -163,14 +174,18 @@ export async function exportCatalogExcel(products = [], settings = {}) {
       'Stock Mínimo': stockMinimo,
       'Estado Stock': estado,
       'Costo Caja ($)': costoCajaUsd,
+      'Costo Caja (Bs.)': rate > 0 ? usdToBs(costoCajaUsd, rate) : '',
       'Costo Unit. ($)': costoUnitUsd,
+      'Costo Unit. (Bs.)': rate > 0 ? usdToBs(costoUnitUsd, rate) : '',
       'Precio Unit. ($)': precioUnidadUsd,
       'Precio Unit. (Bs.)': rate > 0 ? usdToBs(precioUnidadUsd, rate) : '',
       'Precio Caja ($)': precioCajaUsd,
       'Precio Caja (Bs.)': rate > 0 ? usdToBs(precioCajaUsd, rate) : '',
       'Valor Costo ($)': valorCostoUsd,
+      'Valor Costo (Bs.)': rate > 0 ? usdToBs(valorCostoUsd, rate) : '',
       'Valor Venta ($)': valorVentaUsd,
       'Valor Venta (Bs.)': rate > 0 ? usdToBs(valorVentaUsd, rate) : '',
+      'Ref. Factura USD': sanitizeExcelCell(p?.costoFacturaRef || ''),
       Confianza: sanitizeExcelCell(p?.confianza || ''),
       Activo: p?.activo === false ? 'No' : 'Sí',
       'Notas Empaque': sanitizeExcelCell(p?.notasEmpaque || ''),
