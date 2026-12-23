@@ -5,7 +5,12 @@
  */
 
 const DEFAULT_PB_URL = 'https://pb.157.173.104.214.nip.io';
-const DEFAULT_VISION_MODEL = 'google/gemini-2.5-flash';
+const DEFAULT_VISION_MODEL = 'google/gemini-2.5-flash-lite';
+const FALLBACK_VISION_MODELS = [
+  'google/gemini-2.5-flash-lite',
+  'google/gemini-3.5-flash-lite',
+  'openai/gpt-4o-mini',
+];
 const MAX_IMAGE_DATA_URL_LENGTH = 3_200_000;
 const MAX_RAW_BODY_BYTES = 3_600_000;
 const DATA_URL_REGEX = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i;
@@ -263,8 +268,12 @@ export default async function handler(req, res) {
   const parsedExpectedBs = parseNumberFlexible(body?.expectedBs);
   const expectedBs = parsedExpectedBs != null && parsedExpectedBs > 0 ? parsedExpectedBs : null;
 
-  // 4. Consultar modelo de vision via OpenRouter (fail-open ante error de red/modelo)
-  const model = cleanEnvValue(process.env.PAYMENT_VISION_MODEL) || DEFAULT_VISION_MODEL;
+  // 4. Consultar modelo de vision via OpenRouter (fallback ante 404/retiro de modelo; fail-open)
+  const requestedModel = cleanEnvValue(process.env.PAYMENT_VISION_MODEL) || DEFAULT_VISION_MODEL;
+  const candidateModels = [
+    requestedModel,
+    ...FALLBACK_VISION_MODELS.filter((m) => m !== requestedModel),
+  ];
   const promptText = [
     'Analiza esta imagen de comprobante de pago bancario venezolano (Pago Movil o transferencia en Bs).',
     'Devuelve UNICAMENTE un objeto JSON valido con las claves exactas:',
@@ -287,36 +296,61 @@ export default async function handler(req, res) {
   ].join('\n');
 
   try {
-    const orRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${openRouterKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': 'https://bodeguita-rosita.vercel.app',
-        'X-Title': 'Bodeguita Rosita POS',
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        response_format: { type: 'json_object' },
-        messages: [
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: promptText },
-              { type: 'image_url', image_url: { url: imageDataUrl } },
-            ],
-          },
-        ],
-      }),
-      signal: getTimeoutSignal(12000),
-    });
+    let lastError = null;
+    let orJson = null;
+    let usedModel = null;
 
-    if (!orRes.ok) {
-      throw new Error(`OpenRouter HTTP ${orRes.status}`);
+    for (const model of candidateModels) {
+      const orRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${openRouterKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': 'https://bodeguita-rosita.vercel.app',
+          'X-Title': 'Bodeguita Rosita POS',
+        },
+        body: JSON.stringify({
+          model,
+          temperature: 0,
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'text', text: promptText },
+                { type: 'image_url', image_url: { url: imageDataUrl } },
+              ],
+            },
+          ],
+        }),
+        signal: getTimeoutSignal(12000),
+      });
+
+      if (!orRes.ok) {
+        let detail = '';
+        try {
+          const errText = await orRes.text();
+          detail = errText.replace(/\s+/g, ' ').slice(0, 140);
+        } catch {
+          /* ignorar fallo al leer cuerpo de error */
+        }
+        lastError = new Error(`OpenRouter HTTP ${orRes.status} (${model})${detail ? `: ${detail}` : ''}`);
+        // Reintentar con el siguiente modelo solo si el modelo no existe/no esta disponible
+        if (orRes.status === 404 || orRes.status === 400 || orRes.status === 429 || orRes.status >= 500) {
+          continue;
+        }
+        throw lastError;
+      }
+
+      orJson = await orRes.json();
+      usedModel = model;
+      break;
     }
 
-    const orJson = await orRes.json();
+    if (!orJson) {
+      throw lastError || new Error('Sin respuesta de los modelos OCR en OpenRouter');
+    }
+
     const rawContent = orJson?.choices?.[0]?.message?.content;
     if (!rawContent || typeof rawContent !== 'string') {
       throw new Error('Respuesta vacia del modelo OCR');
@@ -324,7 +358,7 @@ export default async function handler(req, res) {
 
     const extracted = JSON.parse(stripJsonFences(rawContent));
     const result = classifyServerResult({ extracted, expectedBs });
-    return res.status(200).json(result);
+    return res.status(200).json({ ...result, model: usedModel });
   } catch (err) {
     return res.status(200).json({
       ok: false,
